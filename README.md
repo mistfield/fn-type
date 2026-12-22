@@ -1,74 +1,142 @@
 # FnType
 
-Голосовой ввод для macOS на Rust. Дважды нажмите **Fn** (🌐) и начинайте говорить, когда внизу появится таймер. Ещё два нажатия **Fn** завершают запись. FnType уточняет расшифровку и вставляет весь текст туда, где стоял курсор. **Esc** отменяет запись или распознавание. Программа не нажимает Enter.
+[Русский](README.ru.md) · [Install](#install) · [Dictate](#dictate) · [Settings](#settings) · [Troubleshooting](#troubleshooting) · [Update](#update)
 
-<img src="docs/draft.png" alt="Панель FnType с волной, двумя словами и таймером" width="365">
+**Press Fn twice, speak, then press Fn twice again.** FnType types the full transcript at your cursor. It recognizes English and Russian offline on your Mac.
 
-[Демо со звуком, 7 секунд](docs/panel.mp4) показывает, как панель реагирует на громкость речи и обновляет текст при распознавании тестовой записи.
+<img src="docs/draft.png" alt="FnType showing a voice meter, the two latest words and a timer" width="365">
 
-Панель остаётся внизу по центру при переключении рабочих столов. В режиме GigaAM она показывает два последних слова в одну строку. Предыдущее слово плавно уходит влево и исчезает. Если в macOS включено уменьшение движения, слова сменяются без сдвига. Во время диктовки слова и пунктуация могут уточняться. Черновик остаётся в FnType, выделение и буфер обмена сохраняются.
+[Watch the 7-second demo with sound](docs/panel.mp4) · [Compare six speech models](docs/recognition.md)
 
-## Первый запуск
+## Install
 
-1. Откройте `~/Applications/FnType.app`. В строке меню появится значок FnType. Повторный запуск открывает настройку.
-2. Разрешите доступ к **микрофону** и **универсальный доступ** (Accessibility). В системных настройках включите переключатель у FnType. На macOS 27.2 раздел называется **Device Control and Data Access**. Если macOS отдельно запросит **мониторинг ввода** (Input Monitoring), он нужен для глобального сочетания. После изменения доступа иногда требуется заново открыть приложение.
-3. Если Fn переключает язык, показывает эмодзи или запускает системную диктовку, откройте **System Settings → Keyboard → Press 🌐 key to → Do Nothing**. Проверьте также [сочетание для диктовки macOS](https://support.apple.com/en-gb/guide/mac-help/mh40584/27/mac/27). FnType не меняет эти настройки.
-4. Нажмите на пробное поле внизу окна и проверьте диктовку. Прочерки `–:––` означают, что микрофон включается. Когда появится `0:00`, можно говорить. При первой загрузке модели и после долгого простоя первые слова могут появиться с задержкой. Нажмите «Готово» и попробуйте в любом редакторе.
-
-## Если двойной Fn не срабатывает
-
-Если после паузы или смены модели появляется `only one environment is allowed per process`, обновите FnType до 0.2.1 или новее. В 0.2.0 повторная загрузка GigaAM могла завершиться этой ошибкой. Временно помогает перезапуск FnType.
-
-Откройте **FnType → Настройка и проверка…**. Две зелёные отметки означают, что приложению доступны микрофон и обработка клавиш. Щёлкните в поле внизу окна и дважды нажмите и отпустите Fn с паузой до полусекунды. Можно также выбрать **Начать диктовку** в меню FnType.
-
-После обновления локально подписанного приложения macOS иногда показывает включённый переключатель для прошлой сборки. Если отметки у «Универсальный доступ» в самом FnType нет, в открытом из приложения разделе настроек выделите только строку **FnType.app** и нажмите **−**. Нажмите **+**, затем **⌘⇧G**, укажите `~/Applications/FnType.app` и включите доступ для этой копии. Проверьте обе отметки в FnType.
-
-## В строке меню
-
-Пять точек означают, что FnType ждёт двойного нажатия Fn. Во время записи полоски в меню и на панели меняют высоту в такт голосу. В паузах они становятся короткими, а таймер продолжает отсчитывать время.
-
-- **Начать диктовку** и **Завершить и вставить** дублируют двойной Fn. Обычное удержание Fn и сочетания Fn с другими клавишами диктовку не запускают.
-- **Модель** по умолчанию — GigaAM v4 для русского и английского. В этом же меню доступен Whisper с русским, английским или автоопределением одного языка на запись. Если в 0.1.1 были выбраны английский или автоопределение, при обновлении сохранится соответствующий режим Whisper.
-- **Показывать текст во время диктовки** включено для GigaAM. Снимите галочку для компактной панели без текста. Whisper выдаёт расшифровку после остановки.
-- **Остановить после 2 с тишины** автоматически завершает ввод после паузы в речи. Изначально выключено. Предел любой записи — пять минут.
-- **Вставлять через буфер (⌘V)** помогает в приложениях с нестандартным редактором. Этот режим заменяет прежнее содержимое буфера распознанным текстом. По умолчанию FnType работает с выделенным текстом через Accessibility или отправляет символы Unicode напрямую в целевой процесс.
-- **Скопировать последний текст** доступно примерно пять минут. Если фокус ушёл в другое приложение или сменилось известное системе поле, FnType пропустит вставку и предложит скопировать результат. Отдельные редакторы не сообщают, какое конкретно поле открыто. Во время диктовки лучше оставить курсор на месте.
-
-## Локальная обработка
-
-Приложение использует стандартный вход Core Audio. Микрофон включается только на время записи. Аудио передаётся в оперативной памяти. FnType не сохраняет аудиофайлы и историю диктовок, не записывает нажатые символы и не обращается к сети. В настройках сохраняются модель, показ черновика, остановка на паузе и способ вставки. Последний результат доступен для копирования в памяти до истечения срока, сна экрана, смены сеанса или выхода.
-
-В комплекте [GigaAM v4](https://huggingface.co/ai-sage/GigaAM-v4) в [формате ONNX INT8](https://huggingface.co/Tdhdcd/gigaam-v4-rnnt-stream-int8-onnx) (239 МиБ), [Whisper Large v3 Turbo Q5_0](https://huggingface.co/ggerganov/whisper.cpp) (547 МиБ) и [Silero VAD](https://huggingface.co/ggml-org/whisper-vad) для поиска речи. Загружается только выбранная модель распознавания. После двух минут без заданий движок её выгружает. Приложение подписано локально. Автозапуск при входе в систему не настраивается.
-
-[Сравнение шести моделей на 192 русских записях и методика проверки](docs/recognition.md).
-
-## Обновление одной командой
-
-После настройки выполните `fntype upgrade` в терминале. Команда работает с исходниками в локальной папке проекта. Она собирает приложение, запускает тесты и сверяет подписи. Перед заменой сохраняет предыдущую копию в `dist/backups/` и перезапускает FnType. Если сборка та же, процесс продолжает работать. Когда открыта панель диктовки, обновление предложит повторить попытку позже.
-
-Проверить установленную версию и подпись можно командой `fntype status`. Версию также показывает подсказка при наведении на значок FnType.
-
-### Однократная настройка на новом Mac
-
-Если проект уже скачан, начните с перехода в его папку.
+FnType builds from source. You’ll need **macOS 14 or later**, Xcode Command Line Tools, Rust 1.92 or later with `rustfmt` and Clippy, and either CMake or `uv`. Tested on Apple silicon with macOS 27.2.
 
 ```sh
 git clone https://github.com/mistfield/fntype.git ~/Projects/fntype
 cd ~/Projects/fntype
-mkdir -p ~/.local/bin
-ln -s "$PWD/scripts/fntype" ~/.local/bin/fntype
 ./scripts/fntype setup
 ```
 
-Если `~/.local/bin` не входит в PATH, используйте `~/Projects/fntype/scripts/fntype upgrade`. Команды работают без Homebrew. Для сборки нужны инструменты из следующего раздела.
+Setup downloads about **787 MiB** of model files on the first build, verifies them, runs the tests and opens `~/Applications/FnType.app`. It also creates a local signing certificate in your login keychain for future updates. macOS may ask you to allow `codesign` to use the key.
 
-При первом запуске `setup` создаёт локальный сертификат FnType на 10 лет и импортирует неизвлекаемый ключ в связку входа. В `~/Library/Application Support/FnType/signing.sha1` хранится только отпечаток сертификата. Системные настройки доверия не меняются. macOS может запросить доступ `codesign` к этому ключу и разрешения FnType при первом переходе со старой подписи.
+<details>
+<summary>Already cloned the repository or missing a build tool?</summary>
 
-При обновлениях сохраняются идентификатор приложения и сертификат. Команда проверяет, что обе сборки удовлетворяют [требованиям подписи macOS](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/) друг друга. При отсутствии ключа или несовместимой подписи установка останавливается до перезапуска. Сохраните ключ и файл отпечатка на этом Mac. Этот способ предназначен для личных сборок. Для распространения приложения на других компьютерах потребуется отдельная подготовка.
+In an existing checkout, run `./scripts/fntype setup` from the project root. If you have `uv`, the build can install CMake locally. To add the test tools to a Rust installation managed by rustup, run `rustup component add rustfmt clippy`.
 
-## Сборка
+The tests use the macOS voices **Milena** and **Samantha**. List installed voices with `say -v '?'`. If a voice is missing, download it in macOS speech settings before running setup again.
 
-Проверено на Apple Silicon, macOS 27.2. Для сборки нужны Rust 1.92 или новее, Xcode Command Line Tools и CMake либо uv. При наличии uv скрипт может поставить CMake в каталог проекта. Для готового приложения инструменты разработчика и Python не нужны.
+</details>
+
+## Dictate
+
+1. Click **Разрешить** (Allow) next to **Микрофон** (Microphone) and **Универсальный доступ** (Accessibility). If macOS also requests **Input Monitoring**, allow it for the global shortcut. Wait for two green checkmarks.
+2. Click the test field and double-tap **Fn** (🌐). The timer shows `–:––` while the microphone starts. Start speaking at `0:00`.
+3. Double-tap **Fn** again to insert the text. FnType never presses Enter. Press **Esc** during recording or recognition to cancel.
+4. Click **Готово** (Done) and try the same shortcut in your editor.
+
+Five dots in the menu bar mean FnType is idle. During recording the bars follow your voice. The panel stays at the bottom as you switch desktops. With live text on, the last two words appear in one line. Older words slide away unless Reduce Motion is enabled.
+
+**Keep the cursor in the original field.** If FnType detects a focus change, it skips insertion. Choose **Скопировать последний текст** (Copy last text) from the menu for up to five minutes. Some editors provide limited focus information.
+
+## Settings
+
+Click the menu bar icon to change settings. The interface is in Russian.
+
+| Menu item | What it does |
+| --- | --- |
+| **Модель** | GigaAM v4 (default) recognizes English and Russian. With Whisper, choose Russian, English or automatic language detection per recording. |
+| **Показывать текст во время диктовки** | GigaAM shows the last two words by default. Turn this off for a compact meter and timer. Whisper returns text after you stop. |
+| **Остановить после 2 с тишины** | Stop after two seconds of silence. Off by default. Each recording can last up to five minutes. |
+| **Вставлять через буфер (⌘V)** | Try this if your editor rejects direct input. It replaces the clipboard contents with your transcript. |
+
+<details>
+<summary>What stays on my Mac?</summary>
+
+FnType uses the default audio input only during dictation. It processes audio in memory and works offline after installation. It saves preferences, keeps no audio files or dictation history and does not log keystrokes. The last result clears after about five minutes, on display sleep, session switch or quit. Text you copy remains on the system clipboard.
+
+By default, FnType uses Accessibility or sends Unicode directly to the target app. It refuses to start in detected password fields or while secure input is active.
+
+The app bundles [GigaAM v4](https://huggingface.co/ai-sage/GigaAM-v4) in [ONNX INT8](https://huggingface.co/Tdhdcd/gigaam-v4-rnnt-stream-int8-onnx) (239 MiB), [Whisper Large v3 Turbo Q5_0](https://huggingface.co/ggerganov/whisper.cpp) (547 MiB) and [Silero VAD](https://huggingface.co/ggml-org/whisper-vad) for speech detection. The selected recognizer unloads after two idle minutes.
+
+</details>
+
+## Troubleshooting
+
+<details>
+<summary>Fn changes the keyboard layout, opens emoji or starts Apple Dictation</summary>
+
+In **System Settings → Keyboard**, set **Press 🌐 key to** to **Do Nothing**. Check the [Apple Dictation shortcut](https://support.apple.com/en-gb/guide/mac-help/mh40584/27/mac/27) too. FnType leaves these settings unchanged.
+
+</details>
+
+<details>
+<summary>Double-tapping Fn does nothing</summary>
+
+Open FnType again or choose **Настройка и проверка…** (Setup and test). Check both green marks. Click the test field and tap Fn twice, leaving less than half a second between taps. Holding Fn or combining it with another key won’t start dictation.
+
+To try dictation without the shortcut, choose **Начать диктовку** (Start dictation) in the menu, speak, then choose **Завершить и вставить** (Finish and insert).
+
+If permissions look enabled after an update but FnType still reports missing access, reopen the app. If Accessibility is still missing, remove only the FnType entry in the settings pane opened by the app. Click **+**, press **⌘⇧G**, enter `~/Applications/FnType.app` and enable it again.
+
+</details>
+
+<details>
+<summary>The first words appear late or the panel only shows a timer</summary>
+
+The model can take a moment to load on first use or after a break. You can speak as soon as the timer shows `0:00`. For live text, select **GigaAM v4** and enable **Показывать текст во время диктовки**.
+
+</details>
+
+## Update
+
+`git pull` fetches the latest source. `upgrade` builds and tests your local checkout, verifies the signature and saves the previous app in `dist/backups/` before replacing it. Finish any active dictation first.
+
+```sh
+cd ~/Projects/fntype
+git pull --ff-only
+./scripts/fntype upgrade
+./scripts/fntype status
+```
+
+<details>
+<summary>Use fntype status and fntype upgrade from any folder</summary>
+
+If `~/.local/bin` is on your `PATH`, create this shortcut once. Keep the checkout in place while using the shortcut.
+
+```sh
+mkdir -p ~/.local/bin
+ln -s "$HOME/Projects/fntype/scripts/fntype" ~/.local/bin/fntype
+```
+
+</details>
+
+To uninstall, quit FnType from its menu and move `~/Applications/FnType.app` to the Trash. The source folder and signing identity stay on your Mac.
+
+## Development
+
+<details>
+<summary>Test recognition and text insertion without a microphone</summary>
+
+After installation, use the macOS voice Samantha to create a temporary WAV. `--stream` displays timed drafts followed by `final`. The last line checks the transcript in an isolated AppKit field.
+
+```sh
+bin="$HOME/Applications/FnType.app/Contents/MacOS/FnType"
+wav="$(mktemp -d)/example.wav"
+say -v Samantha -o "$wav" --file-format=WAVE --data-format=LEI16@16000 "Please make a note about the meeting tomorrow morning at ten."
+"$bin" --stream "$wav"
+"$bin" --transcribe gigaam "$wav" | "$bin" --test-field
+```
+
+`--transcribe` accepts WAV files up to five minutes long. For Whisper, replace `gigaam` with `ru`, `en` or `auto`. The test field leaves your clipboard and other apps alone.
+
+</details>
+
+<details>
+<summary>Build, test and install manually</summary>
+
+Quit the running app before a manual replacement. To build and test only, skip the last line.
 
 ```sh
 cd ~/Projects/fntype
@@ -77,17 +145,17 @@ cd ~/Projects/fntype
 ./scripts/install.sh --built
 ```
 
-Сборка берёт модели из `models/` или `~/.cache/whisper.cpp/`. Недостающие файлы скачиваются с Hugging Face, SHA-256 сверяется до упаковки. Модели встроены в `dist/FnType.app`. При ручной переустановке завершите FnType из меню. После настройки `scripts/build.sh` использует постоянную подпись. До настройки он применяет временную подпись, при которой macOS может повторно запрашивать разрешения. Переменная `FNTYPE_SIGN_ID` позволяет подписать отдельную сборку другим сертификатом. Установщик проверяет её по тем же правилам.
+The build checks `models/` and the Whisper cache at `~/.cache/whisper.cpp/`, downloads missing files from Hugging Face and verifies SHA-256 hashes. The resulting `dist/FnType.app` includes its models and runs without Python or developer tools.
 
-### Проверка без микрофона
+</details>
 
-```sh
-BIN="$HOME/Applications/FnType.app/Contents/MacOS/FnType"
-"$BIN" --stream example.wav
-"$BIN" --transcribe gigaam example.wav
-"$BIN" --transcribe gigaam example.wav | "$BIN" --test-field
-```
+<details>
+<summary>Local signing and upgrades</summary>
 
-`--stream` прогоняет WAV по частям с максимальной скоростью и печатает черновики с отметками времени аудио, затем строку `final`. Команда `--transcribe` печатает итог по каждому WAV. Вместо `gigaam` можно указать режим Whisper (`ru`, `en`, `auto`). Третья команда отправляет итог в изолированный редактор AppKit и проверяет выделение и положение курсора. Файлы WAV ограничены пятью минутами. Скрипт `scripts/test.sh` использует системные голоса Milena и Samantha, не трогает общий буфер обмена и не отправляет события в сторонние программы.
+`setup` creates a ten-year certificate and imports a non-exportable private key into the login keychain. Only the certificate fingerprint goes into `~/Library/Application Support/FnType/signing.sha1`. Keep both on this Mac. System trust settings stay unchanged.
 
-Для удаления закройте FnType и переместите `~/Applications/FnType.app` в Корзину. Папка исходников независима от установленного приложения.
+Before setup, manual builds use an ad hoc signature. The first switch to the persistent signature may trigger another permission prompt. Later updates verify that both builds meet each other’s [macOS signing requirements](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/). A missing key or incompatible signature stops installation before the app restarts. `FNTYPE_SIGN_ID` selects a different identity for one build. The installer still checks it.
+
+This workflow is for personal builds. Distributing the app to other Macs requires separate preparation.
+
+</details>
