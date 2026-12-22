@@ -1,6 +1,6 @@
 [package]
 name = "fntype"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.92"
 description = "Локальная диктовка по двойному Fn для macOS"
@@ -15,6 +15,7 @@ hound = "3.5.1"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std", "libc", "block2", "objc2-core-foundation", "objc2-core-graphics", "NSApplication", "NSAppearance",
+    "NSAccessibility", "NSAttributedString", "NSGradient", "NSStringDrawing",
     "NSBezierPath", "NSBitmapImageRep", "NSImageRep", "NSGraphicsContext", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSControl",
     "NSFont", "NSFontDescriptor", "NSGraphics", "NSImage", "NSMenu", "NSMenuItem",
     "NSEvent", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSResponder",

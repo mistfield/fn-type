@@ -12,8 +12,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSButton, NSMenuItem,
-    NSWindowDelegate, NSWorkspace, NSWorkspaceScreensDidSleepNotification,
-    NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
+    NSWindowDelegate, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification,
+    NSWorkspaceWillSleepNotification,
 };
 use objc2_av_foundation::AVAuthorizationStatus;
 use objc2_core_graphics::CGRequestListenEventAccess;
@@ -67,18 +68,26 @@ define_class!(
             app.setup.window.setDelegate(Some(ProtocolObject::from_ref(self)));
             APP.with(|cell| { let _ = cell.set(RefCell::new(app)); });
             // SAFETY: this delegate remains alive for the application lifetime,
-            // and suspend: takes an NSNotification.
+            // and both notification handlers take an NSNotification.
             unsafe {
                 for event in [NSWorkspaceWillSleepNotification, NSWorkspaceScreensDidSleepNotification,
                     NSWorkspaceSessionDidResignActiveNotification] {
                     NSWorkspace::sharedWorkspace().notificationCenter()
                         .addObserver_selector_name_object(self, sel!(suspend:), Some(event), None);
                 }
+                NSWorkspace::sharedWorkspace().notificationCenter()
+                    .addObserver_selector_name_object(self, sel!(spaceChanged:),
+                        Some(NSWorkspaceActiveSpaceDidChangeNotification), None);
             }
             dispatch(0, |app| {
                 app.poll();
                 if !app.access.ready() { app.setup.show(); }
             });
+        }
+
+        #[unsafe(method(applicationDidChangeScreenParameters:))]
+        fn screens_changed(&self, _: &NSNotification) {
+            dispatch(0, App::reanchor);
         }
 
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
@@ -96,6 +105,13 @@ define_class!(
     }
 
     impl Delegate {
+        #[unsafe(method(spaceChanged:))]
+        fn space_changed(&self, _: &NSNotification) {
+            dispatch(0, App::reanchor);
+            // A full-screen transition may finish ordering its windows later.
+            dispatch(300, App::reanchor);
+        }
+
         #[unsafe(method(menuAction:))]
         fn menu_action(&self, item: &NSMenuItem) {
             let tag = item.tag();
@@ -162,6 +178,7 @@ struct Live {
     stage: Stage,
     since: Instant,
     shown_second: Option<u64>,
+    next_meter: Duration,
 }
 
 struct App {
@@ -198,6 +215,12 @@ impl App {
             menu: Menu::new(mtm, delegate),
             setup: Setup::new(mtm, delegate),
             hud: Hud::new(mtm),
+        }
+    }
+
+    fn reanchor(&mut self) {
+        if self.active.is_some() {
+            self.hud.reanchor();
         }
     }
 
@@ -401,10 +424,11 @@ impl App {
             stage: Stage::Starting,
             since: Instant::now(),
             shown_second: None,
+            next_meter: Duration::ZERO,
         });
         self.hud_token += 1;
         status("starting");
-        self.hud.show("Включаю микрофон…");
+        self.hud.start();
         self.update_menu();
         self.animate(id);
         Ok(())
@@ -415,6 +439,7 @@ impl App {
             return;
         };
         let elapsed = live.since.elapsed();
+        let mut delay = 50;
         match live.stage {
             Stage::Listening => {
                 let sec = elapsed.as_secs();
@@ -422,12 +447,20 @@ impl App {
                     self.hud.listening(sec);
                     live.shown_second = Some(sec);
                 }
-                self.hud.meter(live.session.meter.level());
+                if elapsed >= live.next_meter {
+                    // level() drains the last audio peak. Share the result.
+                    let wave = self.hud.meter(live.session.meter.level());
+                    self.menu.meter(self.mtm, Some(wave));
+                    live.next_meter = elapsed + Duration::from_millis(45);
+                }
+                if self.hud.animate_words() {
+                    delay = 16;
+                }
             }
-            Stage::Processing | Stage::Starting => self.hud.wait(elapsed.as_secs_f32()),
-            Stage::Idle => return,
+            Stage::Starting => {}
+            Stage::Processing | Stage::Idle => return,
         }
-        dispatch(50, move |app| app.animate(id));
+        dispatch(delay, move |app| app.animate(id));
     }
 
     fn cancel(&mut self) {
@@ -454,7 +487,7 @@ impl App {
                 status("listening");
                 live.stage = Stage::Listening;
                 live.since = Instant::now();
-                self.hud.show("Слушаю    0:00");
+                self.hud.listening(0);
             }
             Update::Partial(_, text) if live.stage == Stage::Listening => {
                 self.hud.transcript(&text);
@@ -492,7 +525,7 @@ impl App {
                         if let Err(err) = inserted {
                             self.notice(&format!("{err} · Скопируйте текст из меню FnType"), 4400);
                         } else {
-                            self.notice("Готово", 650);
+                            self.hud.hide();
                         }
                     }
                 }

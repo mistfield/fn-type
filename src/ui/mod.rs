@@ -1,4 +1,5 @@
 mod art;
+mod caption;
 mod hud;
 mod menu;
 pub mod preview;

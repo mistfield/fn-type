@@ -1,55 +1,36 @@
 use super::{
     art::{Art, Surface, rgb},
+    caption::SLIDE_SECONDS,
     label, rect,
 };
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSFont, NSPanel, NSScreen, NSStatusWindowLevel, NSTextField,
-    NSWindowCollectionBehavior as Behavior, NSWindowStyleMask as Style,
+    NSWindowAnimationBehavior, NSWindowCollectionBehavior as Behavior, NSWindowStyleMask as Style,
+    NSWorkspace,
 };
 use objc2_foundation::{NSPoint, NSSize, NSString};
+use std::time::Instant;
 
-const HEIGHT: f64 = 48.;
-const DRAFT_WIDTH: f64 = 510.;
+const WIDTH: f64 = 365.;
+const HEIGHT: f64 = 56.;
+const COMPACT: f64 = 137.;
 
-/// Keep the last two lines, wrapping forward so old words do not move on
-/// every token. A correction from the recognizer rebuilds the line breaks.
 #[derive(Default)]
-struct Caption {
-    seen: String,
-    previous: String,
-    current: String,
+struct Meter {
+    history: [f32; 9],
 }
 
-impl Caption {
-    fn update(&mut self, text: &str, mut fits: impl FnMut(&str) -> bool) {
-        if let Some(extra) = text.strip_prefix(&self.seen) {
-            self.current.push_str(extra);
-        } else {
-            self.previous.clear();
-            self.current = text.to_owned();
-        }
-        text.clone_into(&mut self.seen);
-        while !fits(&self.current) {
-            // A long URL or a word without spaces must not clip the latest
-            // syllable. Only split at valid Unicode scalar boundaries.
-            let mut split = 0;
-            let mut space = None;
-            for (i, ch) in self.current.char_indices().skip(1) {
-                if !fits(&self.current[..i]) {
-                    break;
-                }
-                split = i;
-                if ch == ' ' {
-                    space = Some(i);
-                }
-            }
-            let Some(at) = space.or((split > 0).then_some(split)) else {
-                break;
-            };
-            self.previous = self.current[..at].to_owned();
-            self.current = self.current[at..].trim_start().to_owned();
-        }
+impl Meter {
+    fn sample(&mut self, level: f32) -> [f32; 9] {
+        // A fast attack, short release and a small noise floor. The two views
+        // use the same samples, including a true resting state during silence.
+        let level = ((level - 0.07) / 0.93).clamp(0., 1.);
+        self.history.rotate_left(1);
+        let peak = level.max(self.history[7] * 0.56);
+        self.history[8] = if peak < 0.015 { 0. } else { peak };
+        let shape = [0.19, 0.43, 0.82, 0.54, 1., 0.49, 0.78, 0.38, 0.17];
+        std::array::from_fn(|i| shape[i] * (0.72 * self.history[i] + 0.28 * level))
     }
 }
 
@@ -57,15 +38,14 @@ pub struct Hud {
     panel: Retained<NSPanel>,
     pub(super) surface: Retained<Surface>,
     title: Retained<NSTextField>,
-    levels: [f32; 9],
-    caption: Caption,
-    lines: [Retained<NSTextField>; 2],
-    hint: Retained<NSTextField>,
+    meter: Meter,
+    expanded: bool,
+    slide: Option<Instant>,
 }
 
 impl Hud {
     pub fn new(mtm: MainThreadMarker) -> Self {
-        let frame = rect(0., 0., 210., HEIGHT);
+        let frame = rect(0., 0., COMPACT, 46.);
         // SAFETY: the panel stays owned by this struct and is never auto-released on close.
         let panel = unsafe {
             let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
@@ -85,9 +65,11 @@ impl Hud {
         panel.setBecomesKeyOnlyIfNeeded(true);
         panel.setHidesOnDeactivate(false);
         panel.setCanHide(false);
+        panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
         panel.setLevel(NSStatusWindowLevel);
         panel.setCollectionBehavior(
             Behavior::CanJoinAllSpaces
+                | Behavior::CanJoinAllApplications
                 | Behavior::FullScreenAuxiliary
                 | Behavior::IgnoresCycle
                 | Behavior::Stationary,
@@ -98,186 +80,185 @@ impl Hud {
             mtm,
             &surface,
             "",
-            rect(72., 14., 132., 20.),
-            14.,
-            0.23,
-            &rgb(0xf7faf9, 1.),
-        );
-        let lines = std::array::from_fn(|_| {
-            label(
-                mtm,
-                &surface,
-                "",
-                rect(0., 0., 0., 0.),
-                17.,
-                0.05,
-                &rgb(0xf7faf9, 1.),
-            )
-        });
-        let hint = label(
-            mtm,
-            &surface,
-            "fn fn  Вставить     esc  Отменить",
             rect(0., 0., 0., 0.),
-            12.,
-            0.10,
-            &rgb(0xb1bfbd, 1.),
+            13.,
+            0.12,
+            &rgb(0xc0c0c0, 1.),
         );
-        hint.sizeToFit();
-        hint.setHidden(true);
         Self {
-            caption: Caption::default(),
-            lines,
-            hint,
             panel,
             surface,
             title,
-            levels: [0.; 9],
+            meter: Meter::default(),
+            expanded: false,
+            slide: None,
         }
     }
 
-    pub(super) fn layout(&mut self, value: &str) {
-        self.clear_draft();
-        self.title
-            .setFont(Some(&NSFont::systemFontOfSize_weight(14., 0.23)));
-        self.title.setTextColor(Some(&rgb(0xf7faf9, 1.)));
-        self.title.setStringValue(&NSString::from_str(value));
-        self.title.sizeToFit();
-        let size = self.title.frame().size;
-        let width = (size.width + 93.).ceil().max(178.);
-        self.place(width, HEIGHT);
-        self.title
-            .setFrameOrigin(NSPoint::new(72., ((HEIGHT - size.height) / 2.).floor()));
-    }
-
-    fn place(&self, width: f64, height: f64) {
-        self.panel.setContentSize(NSSize::new(width, height));
+    fn anchor(&self) {
         if let Some(screen) = NSScreen::mainScreen(self.panel.mtm()) {
             let bounds = screen.visibleFrame();
             self.panel.setFrameOrigin(NSPoint::new(
-                (bounds.origin.x + (bounds.size.width - width) / 2.).round(),
+                (bounds.origin.x + (bounds.size.width - self.panel.frame().size.width) / 2.)
+                    .round(),
                 bounds.origin.y + 32.,
             ));
         }
     }
 
-    fn clear_draft(&mut self) {
-        self.caption = Caption::default();
-        self.hint.setHidden(true);
-        for line in &self.lines {
-            line.setHidden(true);
-            line.setStringValue(objc2_foundation::ns_string!(""));
-        }
+    fn place(&self, width: f64, height: f64) {
+        self.panel.setContentSize(NSSize::new(width, height));
+        self.anchor();
     }
 
-    pub fn listening(&mut self, sec: u64) {
-        let value = format!("Слушаю    {}:{:02}", sec / 60, sec % 60);
-        if self.caption.seen.is_empty() {
-            self.show(&value);
-        } else {
-            self.title.setStringValue(&NSString::from_str(&value));
+    // A panel can be ordered in on an inactive Space. isVisible alone does
+    // not establish that the current desktop actually contains the panel.
+    pub fn reanchor(&self) {
+        let rejoin = self.panel.isVisible() && !self.panel.isOnActiveSpace();
+        if rejoin {
+            self.panel.orderOut(None);
         }
+        self.anchor();
+        self.panel.orderFrontRegardless();
     }
 
-    pub fn processing(&mut self) {
-        if self.caption.seen.is_empty() {
-            self.show("Распознаю…");
-        } else {
-            self.title
-                .setStringValue(objc2_foundation::ns_string!("Уточняю…"));
-            self.hint.setHidden(true);
-        }
+    fn clear(&mut self) {
+        self.expanded = false;
+        self.slide = None;
+        *self.surface.caption() = Default::default();
+        self.meter = Meter::default();
+        self.surface.waveform([0.; 9]);
     }
 
-    pub fn transcript(&mut self, text: &str) {
-        let width = NSScreen::mainScreen(self.panel.mtm())
-            .map(|s| s.visibleFrame().size.width - 44.)
-            .unwrap_or(DRAFT_WIDTH)
-            .clamp(220., DRAFT_WIDTH);
-        let measure = &self.lines[1];
-        self.caption.update(text, |s| {
-            measure.setStringValue(&NSString::from_str(s));
-            measure.sizeToFit();
-            measure.frame().size.width <= width - 36.
-        });
-        let two = !self.caption.previous.is_empty();
-        let height = if two { 100. } else { 77. };
-        self.place(width, height);
+    pub(super) fn layout(&mut self, value: &str) {
+        self.clear();
         self.title
-            .setFont(Some(&NSFont::systemFontOfSize_weight(13., 0.25)));
-        self.title.setTextColor(Some(&rgb(0x84f2c5, 1.)));
-        self.title.setFrame(rect(65., height - 32., 135., 18.));
-        let hint_x = width - self.hint.frame().size.width - 17.;
-        self.hint.setFrameOrigin(NSPoint::new(hint_x, height - 31.));
-        self.hint.setHidden(hint_x < 200.);
-        let rows = [&self.caption.previous, &self.caption.current];
-        for (i, (line, label)) in rows.into_iter().zip(&self.lines).enumerate() {
-            label.setStringValue(&NSString::from_str(line));
-            label.setFrame(rect(16., 14. + (1 - i) as f64 * 23., width - 32., 23.));
-            label.setHidden(line.is_empty());
-        }
-        self.surface.setNeedsDisplay(true);
+            .setFont(Some(&NSFont::systemFontOfSize_weight(14., 0.19)));
+        self.title.setTextColor(Some(&NSColor::whiteColor()));
+        self.title.setStringValue(&NSString::from_str(value));
+        self.title.sizeToFit();
+        let size = self.title.frame().size;
+        self.place((size.width + 94.).ceil().max(154.), 48.);
+        self.title
+            .setFrameOrigin(NSPoint::new(74., ((48. - size.height) / 2.).floor()));
     }
 
     pub fn show(&mut self, value: &str) {
         self.layout(value);
-        if !self.panel.isVisible() {
-            self.levels = [0.08, 0.22, 0.6, 0.32, 0.9, 0.22, 0.53, 0.19, 0.07];
-            self.surface.waveform(self.levels);
-            self.panel.orderFrontRegardless();
+        self.reanchor();
+    }
+
+    pub(super) fn compact(&mut self) {
+        self.clear();
+        self.place(COMPACT, 46.);
+        self.title
+            .setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
+                13., 0.15,
+            )));
+        self.title.setTextColor(Some(&rgb(0xc0c0c0, 1.)));
+        // Opening the audio device is asynchronous. Only a confirmed
+        // listening session can show a running clock, including 0:00.
+        self.set_timer("–:––");
+    }
+
+    pub fn start(&mut self) {
+        self.compact();
+        self.reanchor();
+    }
+
+    fn place_timer(&self) {
+        let area = self.surface.bounds().size;
+        let size = self.title.frame().size;
+        self.title.setFrameOrigin(NSPoint::new(
+            area.width - size.width - 16.,
+            ((area.height - size.height) * 0.5).round(),
+        ));
+    }
+
+    fn set_timer(&self, value: &str) {
+        self.title.setStringValue(&NSString::from_str(value));
+        self.title.sizeToFit();
+        self.place_timer();
+    }
+
+    pub fn listening(&self, sec: u64) {
+        self.set_timer(&format!("{}:{:02}", sec / 60, sec % 60));
+    }
+
+    pub fn processing(&mut self) {
+        self.finish_slide();
+        self.surface.waveform([0.; 9]);
+    }
+
+    pub fn transcript(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            return;
         }
+        if !self.expanded {
+            self.place(WIDTH, HEIGHT);
+            self.place_timer();
+            self.expanded = true;
+        }
+        let motion = !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        self.slide = self
+            .surface
+            .caption()
+            .update(text, WIDTH, motion)
+            .then(Instant::now);
+        self.surface.setNeedsDisplay(true);
     }
 
-    pub fn meter(&mut self, level: f32) {
-        self.levels.rotate_left(1);
-        self.levels[8] = level.max(self.levels[7] * 0.58);
-        self.surface.waveform(self.levels);
+    pub(super) fn finish_slide(&mut self) {
+        self.slide = None;
+        self.surface.caption().seek(1.);
+        self.surface.setNeedsDisplay(true);
     }
 
-    pub fn wait(&mut self, seconds: f32) {
-        self.levels = std::array::from_fn(|i| (seconds * 6. - i as f32 * 0.7).sin() * 0.29 + 0.37);
-        self.surface.waveform(self.levels);
+    pub fn animate_words(&mut self) -> bool {
+        if let Some(start) = self.slide {
+            let progress = start.elapsed().as_secs_f64() / SLIDE_SECONDS;
+            if progress >= 1. {
+                self.finish_slide();
+            } else {
+                self.surface.caption().seek(progress);
+                self.surface.setNeedsDisplay(true);
+            }
+        }
+        self.slide.is_some()
+    }
+
+    pub fn meter(&mut self, level: f32) -> [f32; 9] {
+        let wave = self.meter.sample(level);
+        self.surface.waveform(wave);
+        wave
     }
 
     pub fn hide(&mut self) {
         self.panel.orderOut(None);
-        self.clear_draft();
+        self.clear();
+        self.title.setStringValue(objc2_foundation::ns_string!(""));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Caption;
-
+    use super::Meter;
     #[test]
-    fn latest_words_stay_visible_and_a_correction_reflows() {
-        let mut c = Caption::default();
-        let fits = |s: &str| s.chars().count() <= 12;
-        for text in [
-            "Привет",
-            "Привет, мир!",
-            "Привет, мир! Вот",
-            "Привет, мир! Вот и всё.",
-        ] {
-            c.update(text, fits);
+    fn level_traces_speech_and_releases_to_silence() {
+        let mut meter = Meter::default();
+        assert_eq!(meter.sample(0.04), [0.; 9]);
+        let soft = meter.sample(0.25);
+        let loud = meter.sample(1.);
+        assert!(loud[4] > soft[4] && soft[4] > 0.);
+        for _ in 0..8 {
+            meter.sample(1.);
         }
-        assert_eq!(c.previous, "Привет, мир!");
-        assert_eq!(c.current, "Вот и всё.");
-        c.update("Привет, мир! Вот и всё. Пора домой", fits);
-        assert_eq!(c.previous, "Вот и всё.");
-        assert_eq!(c.current, "Пора домой");
-        c.update("Исправлено", fits);
-        assert_eq!(c.previous, "");
-        assert_eq!(c.current, "Исправлено");
-    }
-
-    #[test]
-    fn wraps_long_words_at_utf8_boundaries() {
-        let mut c = Caption::default();
-        c.update("миллисекунда🌐", |s| s.chars().count() <= 5);
-        assert_eq!(c.previous, "секун");
-        assert_eq!(c.current, "да🌐");
-        c.update("😀", |_| false);
-        assert_eq!(c.current, "😀");
+        let maximum = meter.sample(1.);
+        assert_eq!(maximum[4], 1.);
+        assert!(maximum.iter().all(|&h| (0.0..=1.0).contains(&h)));
+        for _ in 0..18 {
+            meter.sample(0.);
+        }
+        assert_eq!(meter.sample(0.), [0.; 9]);
     }
 }

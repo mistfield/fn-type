@@ -1,10 +1,21 @@
-use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::AnyObject, sel};
+use block2::RcBlock;
+use objc2::{
+    MainThreadMarker, MainThreadOnly,
+    rc::Retained,
+    runtime::{AnyObject, Bool},
+    sel,
+};
 use objc2_app_kit::{
     NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
-use objc2_foundation::{NSString, NSUserDefaults, ns_string};
+use objc2_foundation::{NSRect, NSSize, NSString, NSUserDefaults, ns_string};
+use std::cell::Cell;
 
-use super::{Access, Stage, action::*};
+use super::{
+    Access, Stage,
+    action::*,
+    art::{draw_status, status_heights},
+};
 use crate::speech::{Language, Model};
 
 #[derive(Clone, Copy)]
@@ -48,6 +59,7 @@ impl Preferences {
 
 pub struct Menu {
     item: Retained<NSStatusItem>,
+    bars: Cell<Option<[u8; 5]>>,
     toggle: Retained<NSMenuItem>,
     cancel: Retained<NSMenuItem>,
     copy: Retained<NSMenuItem>,
@@ -131,6 +143,7 @@ impl Menu {
         item.setMenu(Some(&menu));
         Self {
             item,
+            bars: Cell::new(None),
             toggle,
             cancel,
             copy,
@@ -142,6 +155,29 @@ impl Menu {
         }
     }
 
+    pub fn meter(&self, mtm: MainThreadMarker, wave: Option<[f32; 9]>) {
+        let bars = status_heights(wave);
+        if self.bars.get() == Some(bars) {
+            return;
+        }
+        if let Some(button) = self.item.button(mtm) {
+            // The drawing handler can outlive this frame. Only capture values.
+            let painter = RcBlock::new(move |rect: NSRect| {
+                draw_status(rect, bars);
+                Bool::YES
+            });
+            let image = NSImage::imageWithSize_flipped_drawingHandler(
+                NSSize::new(21., 18.),
+                false,
+                &painter,
+            );
+            image.setTemplate(true);
+            image.setAccessibilityDescription(Some(ns_string!("FnType")));
+            button.setImage(Some(&image));
+            self.bars.set(Some(bars));
+        }
+    }
+
     pub fn update(
         &self,
         mtm: MainThreadMarker,
@@ -150,23 +186,20 @@ impl Menu {
         prefs: Preferences,
         recent: bool,
     ) {
-        let (title, icon, button) = match stage {
-            Stage::Idle if !access.ready() => (
-                "Настроить диктовку…",
-                "waveform.badge.exclamationmark",
-                "gearshape",
-            ),
-            Stage::Idle => ("Начать диктовку    fn fn", "waveform", "mic"),
-            Stage::Starting => ("Включаю микрофон…", "mic", "mic"),
-            Stage::Listening => (
-                "Завершить и вставить    fn fn",
-                "record.circle.fill",
-                "stop.fill",
-            ),
-            Stage::Processing => ("Распознаю речь…", "ellipsis.circle", "waveform"),
+        let (title, button) = match stage {
+            Stage::Idle if !access.ready() => ("Настроить диктовку…", "gearshape"),
+            Stage::Idle => ("Начать диктовку    fn fn", "mic"),
+            Stage::Starting => ("Включаю микрофон…", "mic"),
+            Stage::Listening => ("Завершить и вставить    fn fn", "stop.fill"),
+            Stage::Processing => ("Распознаю речь…", "waveform"),
         };
         if let Some(b) = self.item.button(mtm) {
-            b.setImage(symbol(icon).or_else(|| symbol("waveform")).as_deref());
+            if stage == Stage::Idle && !access.ready() {
+                self.bars.set(None);
+                b.setImage(symbol("waveform.badge.exclamationmark").as_deref());
+            } else {
+                self.meter(mtm, (stage == Stage::Listening).then_some([0.; 9]));
+            }
             b.setToolTip(Some(&NSString::from_str(&format!(
                 "FnType {} · {title}",
                 env!("CARGO_PKG_VERSION")

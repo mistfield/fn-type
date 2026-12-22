@@ -89,7 +89,7 @@ impl Setup {
                 rect(x, 336., 37., 22.),
                 16.,
                 0.35,
-                &rgb(0x133730, 1.),
+                &rgb(0x141414, 1.),
             );
             key.setAlignment(NSTextAlignment::Center);
         }
@@ -109,7 +109,7 @@ impl Setup {
             rect(145., 324., 320., 18.),
             12.1,
             0.,
-            &rgb(0xc5dfdb, 1.),
+            &rgb(0xd2d2d2, 1.),
         );
 
         title("Микрофон", 267.);
