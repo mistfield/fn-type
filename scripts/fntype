@@ -1,0 +1,35 @@
+#!/bin/sh
+# Local updates from the checked-out source. Never fetch or execute a remote installer.
+set -eu
+cd "$(dirname "$(/bin/realpath "$0")")/.."
+app="$HOME/Applications/FnType.app"
+pin="$HOME/Library/Application Support/FnType/signing.sha1"
+
+case "${1:-status}" in
+    status)
+        test -d "$app" || { echo 'FnType не установлен.'; exit 1; }
+        printf 'FnType %s — %s\n' "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" "$app"
+        scripts/signing.sh check "$app"
+        if test -f "$pin"; then
+            echo 'Подпись совпадает с постоянным сертификатом FnType.'
+        else
+            codesign -dr - "$app"
+        fi
+        exit 0 ;;
+    setup|upgrade) ;;
+    *) echo 'Использование: fntype [status | setup | upgrade]' >&2; exit 2 ;;
+esac
+mkdir -p target
+lock=target/fntype-upgrade.lock
+mkdir "$lock" 2>/dev/null || { echo 'Другое обновление уже запущено.' >&2; exit 1; }
+trap 'rmdir "$lock"' EXIT
+if test "$1" = setup; then
+    scripts/signing.sh setup
+    set -- --migrate
+else
+    test -f "$pin" || { echo 'Сначала настройте постоянную подпись командой fntype setup.' >&2; exit 1; }
+    set --
+fi
+scripts/build.sh
+scripts/test.sh
+scripts/install.sh --built --restart "$@"

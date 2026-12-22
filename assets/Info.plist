@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>FnType</string>
+    <key>CFBundleDisplayName</key><string>FnType</string>
+    <key>CFBundleIdentifier</key><string>dev.mist.FnType</string>
+    <key>CFBundleExecutable</key><string>FnType</string>
+    <key>CFBundleIconFile</key><string>FnType.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleShortVersionString</key><string>0.2.2</string>
+    <key>CFBundleVersion</key><string>5</string>
+    <key>CFBundleDevelopmentRegion</key><string>ru</string>
+    <key>LSUIElement</key><true/>
+    <key>LSMultipleInstancesProhibited</key><true/>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>FnType записывает речь только во время диктовки и распознаёт её на этом Mac.</string>
+    <key>NSInputMonitoringUsageDescription</key>
+    <string>FnType распознаёт двойное нажатие Fn и отмену по Esc в других приложениях.</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>FnType использует двойное нажатие Fn и вставляет текст в выбранное поле.</string>
+</dict>
+</plist>

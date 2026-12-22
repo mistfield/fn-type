@@ -1,0 +1,19 @@
+/target/
+/dist/
+/models/
+.DS_Store
+
+# Local credentials and signing material
+.env
+.env.*
+!.env.example
+*.key
+*.p12
+*.pfx
+*.pem
+*.keychain
+*.keychain-db
+signing.sha1
+*.mobileprovision
+*.provisionprofile
+__pycache__/

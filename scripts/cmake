@@ -1,0 +1,8 @@
+#!/bin/sh
+# Prefer a system install, then the optional project-local build tool.
+set -eu
+if command -v cmake >/dev/null 2>&1; then exec cmake "$@"; fi
+local_cmake="$(dirname "$0")/../target/build-tools/bin/cmake"
+if test -x "$local_cmake"; then exec "$local_cmake" "$@"; fi
+echo 'Нужен CMake. Установите его через brew install cmake.' >&2
+exit 1
