@@ -48,10 +48,10 @@
 
 ### Однократная настройка на новом Mac
 
-Для клонирования нужен доступ к репозиторию и авторизация в [GitHub CLI](https://cli.github.com/). Если проект уже скачан, начните с перехода в его папку.
+Если проект уже скачан, начните с перехода в его папку.
 
 ```sh
-gh repo clone mistfield/fntype ~/Projects/fntype
+git clone https://github.com/mistfield/fntype.git ~/Projects/fntype
 cd ~/Projects/fntype
 mkdir -p ~/.local/bin
 ln -s "$PWD/scripts/fntype" ~/.local/bin/fntype
