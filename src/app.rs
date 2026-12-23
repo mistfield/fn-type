@@ -36,7 +36,7 @@ thread_local! {
     static APP: OnceCell<RefCell<App>> = const { OnceCell::new() };
 }
 
-// Complete menu tracking and event-tap callbacks before starting any work.
+// Finish AppKit and event-tap callbacks before changing application state.
 // Only values like a session number or the transcript cross a thread boundary.
 fn dispatch(delay_ms: u64, f: impl FnOnce(&mut App) + Send + 'static) {
     let task = move || {

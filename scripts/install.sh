@@ -36,7 +36,14 @@ trap cleanup EXIT
 cp -cR "$source_app" "$stage/FnType.app" || ditto "$source_app" "$stage/FnType.app"
 scripts/signing.sh check "$stage/FnType.app" "$dest" "$migration"
 
-running() { ps -ax -o comm= | grep -Fxq "$dest/Contents/MacOS/FnType"; }
+running() {
+    # A failed process query must never be mistaken for a stopped app.
+    processes=$(ps -ax -o comm=) || {
+        echo 'Не удалось проверить, запущен ли FnType. Установка остановлена.' >&2
+        exit 1
+    }
+    printf '%s\n' "$processes" | grep -Fxq "$dest/Contents/MacOS/FnType"
+}
 code_hash() { codesign -dv --verbose=4 "$1" 2>&1 | sed -n 's/^CandidateCDHashFull sha256=//p'; }
 retire_build() {
     # Leave only the installed application visible to Launch Services.
@@ -63,7 +70,7 @@ if test -e "$dest"; then
     mv -f "$stage/previous.zip" "$backup"
     echo "Резервная копия — $backup"
     if running && test "$restart" = yes; then
-        osascript -l JavaScript scripts/quit-idle.js "$dest"
+        target/release/quit-idle "$dest"
         for i in 1 2 3 4 5 6 7 8 9 10; do running || break; sleep 0.5; done
     fi
     if running; then

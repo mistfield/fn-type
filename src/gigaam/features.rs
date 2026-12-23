@@ -1,5 +1,5 @@
 //! GigaAM v4 uses an uncentred, periodic Hann window and unnormalised HTK
-//! filters. One hop overlaps the next packet. Whisper's mel bank differs.
+//! filters. One hop overlaps the next packet.
 use anyhow::{Result, ensure};
 use realfft::{RealFftPlanner, RealToComplex};
 use std::{f32::consts::TAU, sync::Arc};

@@ -1,7 +1,18 @@
 /target/
 /dist/
 /models/
+*.app/
+*.dSYM/
 .DS_Store
+
+# Local recordings, model exports and diagnostic logs
+*.aif
+*.aiff
+*.caf
+*.m4a
+*.wav
+*.onnx
+*.log
 
 # Local credentials and signing material
 .env
@@ -16,4 +27,3 @@
 signing.sha1
 *.mobileprovision
 *.provisionprofile
-__pycache__/

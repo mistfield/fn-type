@@ -1,6 +1,6 @@
 # Распознавание русской речи в FnType
 
-[English](recognition.md) · [К описанию FnType](../README.ru.md) · [Повторить проверку](#повторить-проверку)
+[English](recognition.md) · [К описанию FnType](../README.ru.md) · [Архив эксперимента](#архив-эксперимента)
 
 [**GigaAM v4**](https://huggingface.co/ai-sage/GigaAM-v4) допустила меньше всего ошибок на 192 записях русской речи. С версии 0.4 это единственная модель распознавания в FnType.
 
@@ -24,7 +24,7 @@
 <details>
 <summary>Откуда записи и как считали ошибки</summary>
 
-В выборке по 64 общедоступные записи из [SOVA RuDevices](https://huggingface.co/datasets/bond005/sova_rudevices), [Golos Crowd](https://huggingface.co/datasets/bonlime/golos-test) и [Russian LibriSpeech](https://huggingface.co/datasets/istupakov/russian_librispeech). Личные диктовки не использовали. [Скрипт](../scripts/bench_ru.py) выбирает строки из первого тестового файла каждого набора через `random.Random(20261222).sample` и записывает временные WAV в формате моно PCM16, 16 кГц.
+В выборке по 64 общедоступные записи из [SOVA RuDevices](https://huggingface.co/datasets/bond005/sova_rudevices), [Golos Crowd](https://huggingface.co/datasets/bonlime/golos-test) и [Russian LibriSpeech](https://huggingface.co/datasets/istupakov/russian_librispeech). Личные диктовки не использовали. Скрипт выбирал строки из первого тестового файла каждого набора через `random.Random(20261222).sample` и записывал временные WAV в формате моно PCM16, 16 кГц.
 
 Для расчёта WER скрипт складывает все замены, пропуски и лишние слова, затем делит сумму на общее количество эталонных слов. Поэтому записи с большим числом слов сильнее влияют на результат.
 
@@ -50,20 +50,8 @@
 
 FnType 0.4 обрабатывает запись по частям без показа черновика. При накоплении 24 секунд звука приложение ищет тихий участок между 18-й и 22-й секундами и передаёт распознавателю звук до середины этого участка. Остаток переходит в следующую часть.
 
-## Повторить проверку
+## Архив эксперимента
 
-Сначала соберите FnType. Затем из корня проекта выполните команду с помощью [uv](https://docs.astral.sh/uv/).
+В коммите [`9888caa`](https://github.com/mistfield/fntype/tree/9888caa5e8f0331864dcd297b5775d253bc6fdf4) сохранились [скрипт сравнения](https://github.com/mistfield/fntype/blob/9888caa5e8f0331864dcd297b5775d253bc6fdf4/scripts/bench_ru.py) и [инструкция по запуску](https://github.com/mistfield/fntype/blob/9888caa5e8f0331864dcd297b5775d253bc6fdf4/docs/recognition.ru.md#повторить-проверку). Для эксперимента используйте эту версию проекта. Результат Whisper получили отдельно на сборке FnType 0.1.1.
 
-```sh
-uv run --python 3.12 scripts/bench_ru.py --models gigaam para nemo
-```
-
-Без параметра `--models` скрипт проверяет только GigaAM. Для загрузки наборов данных и дополнительных моделей нужен интернет.
-
-На Apple Silicon можно проверить ещё две модели MLX. Дополнительные веса займут примерно 1,6 ГиБ.
-
-```sh
-uv run --python 3.12 --with mlx-audio==0.6.13 scripts/bench_ru.py --models qwen unified
-```
-
-Для проверки установленной версии укажите `--bin ~/Applications/FnType.app/Contents/MacOS/FnType`.
+Текущую модель можно [проверить локально](../README.ru.md#разработка) на синтетической речи. Скачивать наборы записей для этого не нужно.

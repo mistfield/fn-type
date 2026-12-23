@@ -1,6 +1,6 @@
 # Russian speech recognition in FnType
 
-[Русский](recognition.ru.md) · [Back to FnType](../README.md) · [Run the benchmark](#run-the-benchmark)
+[Русский](recognition.ru.md) · [Back to FnType](../README.md) · [Benchmark archive](#benchmark-archive)
 
 [**GigaAM v4**](https://huggingface.co/ai-sage/GigaAM-v4) made the fewest errors on these 192 Russian recordings. As of version 0.4 it is the only recognizer in FnType.
 
@@ -24,7 +24,7 @@ The measurements date from **December 22, 2026** on a Mac with an Apple A18 Pro 
 <details>
 <summary>Recordings and scoring</summary>
 
-The benchmark samples 64 public recordings each from [SOVA RuDevices](https://huggingface.co/datasets/bond005/sova_rudevices), [Golos Crowd](https://huggingface.co/datasets/bonlime/golos-test) and [Russian LibriSpeech](https://huggingface.co/datasets/istupakov/russian_librispeech). All audio came from these datasets. The [script](../scripts/bench_ru.py) draws from the first test file of each dataset with `random.Random(20261222).sample` and writes temporary 16 kHz mono PCM16 WAVs.
+The benchmark used 64 public recordings each from [SOVA RuDevices](https://huggingface.co/datasets/bond005/sova_rudevices), [Golos Crowd](https://huggingface.co/datasets/bonlime/golos-test) and [Russian LibriSpeech](https://huggingface.co/datasets/istupakov/russian_librispeech). The script sampled the first test file of each dataset with `random.Random(20261222).sample` and wrote temporary 16 kHz mono PCM16 WAVs.
 
 WER is the sum of word substitutions, deletions and insertions across recordings divided by the total number of reference words. Longer recordings with more words therefore carry more weight.
 
@@ -50,20 +50,8 @@ A live preview trades some accuracy for speed. In a separate test of the same Gi
 
 FnType 0.4 processes audio in chunks without displaying drafts. Once 24 seconds have accumulated, it searches for a quiet spot between seconds 18 and 22 and sends audio up to the midpoint of that spot to the recognizer. The remaining samples start the next chunk.
 
-## Run the benchmark
+## Benchmark archive
 
-Build FnType first. From the repository root, run the following command with [uv](https://docs.astral.sh/uv/).
+Commit [`9888caa`](https://github.com/mistfield/fntype/tree/9888caa5e8f0331864dcd297b5775d253bc6fdf4) preserves the [benchmark script](https://github.com/mistfield/fntype/blob/9888caa5e8f0331864dcd297b5775d253bc6fdf4/scripts/bench_ru.py) and [run instructions](https://github.com/mistfield/fntype/blob/9888caa5e8f0331864dcd297b5775d253bc6fdf4/docs/recognition.md#run-the-benchmark). Use that checkout for the experiment. The Whisper result came from a separate build of FnType 0.1.1.
 
-```sh
-uv run --python 3.12 scripts/bench_ru.py --models gigaam para nemo
-```
-
-Without `--models` the script tests GigaAM alone. Downloading datasets and additional models requires internet access.
-
-On Apple silicon, the two MLX models need about 1.6 GiB of additional weights.
-
-```sh
-uv run --python 3.12 --with mlx-audio==0.6.13 scripts/bench_ru.py --models qwen unified
-```
-
-To benchmark the installed version, pass `--bin ~/Applications/FnType.app/Contents/MacOS/FnType`.
+For a quick check of the current recognizer, follow the [local test instructions](../README.md#development). The test uses synthetic speech and requires no benchmark datasets.

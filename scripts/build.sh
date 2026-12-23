@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="$PWD/target"
 mkdir -p target dist
 scripts/models.sh
-cargo build --release --locked -j "${CARGO_BUILD_JOBS:-2}"
+cargo build --release --locked --bins -j "${CARGO_BUILD_JOBS:-2}"
 work="$(mktemp -d "$PWD/target/bundle.XXXXXXXX")"
 trap 'rm -rf "$work"' EXIT
 app="$work/FnType.app"

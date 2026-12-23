@@ -4,7 +4,7 @@
 
 **Press Fn twice, speak, then press Fn twice again.** FnType copies the transcript and pastes it into the original field. It recognizes English and Russian offline on your Mac.
 
-![Pearl and Dusk](docs/panels.png)
+![Pearl in light mode and Dusk in dark mode. Bars show recording and a wave of dots shows processing.](docs/panels.png)
 
 [Compare the panels with sound](docs/panel.mp4) · [Compare six speech models](docs/recognition.md)
 
@@ -18,7 +18,9 @@ cd ~/Projects/fntype
 ./scripts/fntype setup
 ```
 
-Setup downloads about **241 MiB** of model files on the first build, verifies them, runs the tests and opens `~/Applications/FnType.app`. It also creates a local signing certificate in your login keychain for future updates. macOS may ask you to allow `codesign` to use the key.
+The first build needs internet access for Rust dependencies, ONNX Runtime and about **241 MiB** of model files. Setup verifies the models, runs the tests and opens `~/Applications/FnType.app`. Dictation works offline.
+
+Setup creates a local signing certificate in your login keychain for future updates. macOS may ask you to allow `codesign` to use the key.
 
 <details>
 <summary>Already cloned the repository or missing a build tool?</summary>
@@ -42,7 +44,7 @@ There is no duration limit or automatic stop on silence. FnType prevents idle di
 
 Reopen **FnType** from Spotlight or `~/Applications` for settings and history. It runs in the background without a menu bar icon.
 
-- The panel follows macOS appearance, even during dictation. Light mode uses **Жемчуг** (Pearl) and dark mode uses **Сумерки** (Dusk) with a solid black background. The panel unfolds from a droplet. After processing, the dots converge and the panel folds back into a droplet. With Reduce Motion enabled, these transitions only change opacity.
+- The panel follows macOS appearance, even during dictation. Light mode uses **Pearl** and dark mode uses **Dusk** with a solid black background. The panel unfolds from a droplet. After processing, the dots converge and the panel folds back into a droplet. With Reduce Motion enabled, these transitions only change opacity.
 - Stopping without speech or pressing **Esc** closes the panel without a message and preserves the clipboard, selection and history. A warning icon indicates an error. Open **FnType** to see the details.
 - **Сигнал** toggles the ready chime. Interruption warnings stay enabled.
 - **Последние диктовки** keeps up to 10 results in memory. Use **‹** for older text and **›** for newer text, then **Скопировать** to copy. **Очистить**, display sleep, a session change or quitting clears the history. The clipboard keeps the last copied text.
@@ -69,7 +71,7 @@ If permissions look enabled after an update but FnType still reports missing acc
 
 ## Update
 
-`git pull` fetches the latest source. `upgrade` builds and tests your local checkout, verifies the signature and saves the previous app in `dist/backups/FnType-previous.zip` before replacing it. Finish any active dictation first.
+`git pull` fetches the latest source. `upgrade` builds and tests your local checkout, verifies the signature and saves the previous app in `dist/backups/FnType-previous.zip` before replacing it. If the dictation panel is visible, the installer stops. Finish dictating and run `upgrade` again.
 
 ```sh
 cd ~/Projects/fntype
@@ -90,9 +92,11 @@ ln -s "$HOME/Projects/fntype/scripts/fntype" ~/.local/bin/fntype
 
 </details>
 
-To uninstall, reopen FnType and click **Выйти** and move `~/Applications/FnType.app` to the Trash. The source folder and signing identity stay on your Mac.
+To uninstall, reopen FnType, click **Выйти** (Quit) and move `~/Applications/FnType.app` to the Trash. The source folder and signing identity stay on your Mac.
 
 ## Development
+
+The app and the installer’s `quit-idle` helper are written in Rust. The helper stays in `target/release/` and checks for an active dictation panel before requesting a restart. Shell scripts download the models, build and sign the app, and run the tests.
 
 <details>
 <summary>Test recognition and text insertion without a microphone</summary>
