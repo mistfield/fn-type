@@ -1,3 +1,2 @@
 [env]
 MACOSX_DEPLOYMENT_TARGET = "14.0"
-CMAKE = { value = "scripts/cmake", relative = true }

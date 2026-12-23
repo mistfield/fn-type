@@ -2,36 +2,21 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p models
-fetch_model() {
-    file=$1
-    checksum=$2
-    path=$3
-    dest="models/$file"
-    if test ! -f "$dest"; then
-        tmp="$(mktemp "models/.$file.XXXXXXXX")"
-        trap 'rm -f "$tmp"' EXIT
-        if test -r "$HOME/.cache/whisper.cpp/$file"; then
-            cp -c "$HOME/.cache/whisper.cpp/$file" "$tmp" || cp "$HOME/.cache/whisper.cpp/$file" "$tmp"
-        else
-            echo "Загружаю $file"
-            curl -fL --retry 3 --connect-timeout 15 --max-time 1200 \
-                "https://huggingface.co/$path/$file" -o "$tmp"
-        fi
-        printf '%s  %s\n' "$checksum" "$tmp" | shasum -a 256 -c -
-        mv "$tmp" "$dest"
-        trap - EXIT
-    else
-        printf '%s  %s\n' "$checksum" "$dest" | shasum -a 256 -c -
-    fi
-}
-fetch_model ggml-large-v3-turbo-q5_0.bin \
-    394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2 \
-    ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1
-fetch_model ggml-silero-v6.2.0.bin \
-    2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987 \
-    ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b
+file=models/silero.onnx
+hash=1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3
+if ! test -f "$file"; then
+    tmp=$(mktemp models/.silero.XXXXXXXX)
+    trap 'rm -f "$tmp"' EXIT
+    curl -fL --retry 3 --connect-timeout 15 --max-time 120 \
+        https://raw.githubusercontent.com/snakers4/silero-vad/v6.2/src/silero_vad/data/silero_vad.onnx -o "$tmp"
+    printf '%s  %s\n' "$hash" "$tmp" | shasum -a 256 -c -
+    mv "$tmp" "$file"
+    trap - EXIT
+else
+    printf '%s  %s\n' "$hash" "$file" | shasum -a 256 -c -
+fi
 
-# Dynamic-context RNN-T export. The same INT8 weights serve both passes.
+# Dynamic-context RNN-T export.
 verify_gigaam() (
     cd "$1"
     shasum -a 256 -c - <<'HASHES'

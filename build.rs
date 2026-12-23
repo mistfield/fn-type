@@ -2,7 +2,7 @@ use std::{path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    // The bundled ggml Metal code uses @available. rustc links with -nodefaultlibs,
+    // The ONNX Runtime Core ML backend uses @available. rustc links with -nodefaultlibs,
     // so add the Apple Clang runtime providing __isPlatformVersionAtLeast.
     let output = Command::new("xcrun")
         .args(["clang", "-print-resource-dir"])

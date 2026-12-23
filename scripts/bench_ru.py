@@ -224,8 +224,8 @@ def main():
     parser.add_argument(
         "--models",
         nargs="+",
-        choices=["gigaam", "ru", *NVIDIA, *MLX],
-        default=["gigaam", "ru"],
+        choices=["gigaam", *NVIDIA, *MLX],
+        default=["gigaam"],
     )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:

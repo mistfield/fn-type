@@ -1,17 +1,14 @@
-//! Core Audio and inference run independently. Previews use a bounded channel.
-//! The final pass always gets the original recording, even when preview lags.
+//! Capture runs independently of inference. Only text grows with session length.
 use crate::{
-    audio::{Audio, LIMIT_SECONDS, Meter, Microphone, packet_range},
-    diagnostics::status,
-    gigaam::Draft,
-    speech::{Model, PauseDetector, Recognizer},
+    audio::{Audio, Meter, Microphone},
+    gigaam::GigaAm,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::Relaxed},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TrySendError},
     },
     thread,
     time::{Duration, Instant},
@@ -19,9 +16,14 @@ use std::{
 
 pub enum Update {
     Listening(u64),
-    Partial(u64, String),
-    Processing(u64),
-    Finished(u64, Result<String>),
+    Interrupted(u64),
+    Finished(u64, Result<Transcript>),
+}
+
+#[derive(Default)]
+pub struct Transcript {
+    pub text: String,
+    pub incomplete: bool,
 }
 
 type Notify = fn(Update);
@@ -29,18 +31,13 @@ type Notify = fn(Update);
 struct Request {
     id: u64,
     cancel: Arc<AtomicBool>,
-    stopped: Arc<AtomicBool>,
-    packets: Receiver<Packet>,
-}
-
-enum Packet {
-    Audio(Audio),
-    Final(Audio),
+    packets: Receiver<Audio>,
+    interrupted: Arc<AtomicBool>,
 }
 
 enum Job {
-    Prepare(Model),
-    Record(Model, Request),
+    Prepare,
+    Record(Request),
 }
 
 pub struct Engine {
@@ -52,17 +49,14 @@ pub struct Session {
     pub id: u64,
     pub meter: Arc<Meter>,
     cancel: Arc<AtomicBool>,
-    stopped: Arc<AtomicBool>,
     stop: Sender<()>,
 }
 
 impl Session {
     pub fn stop(&self) {
-        self.stopped.store(true, Relaxed);
         let _ = self.stop.send(());
     }
 }
-
 impl Drop for Session {
     fn drop(&mut self) {
         self.cancel.store(true, Relaxed);
@@ -70,39 +64,48 @@ impl Drop for Session {
     }
 }
 
-fn process(
-    request: &Request,
-    model: &mut Recognizer,
-    mut notify: impl FnMut(Update),
-) -> Option<Result<String>> {
-    let mut draft = Some(Draft::default());
-    while let Ok(packet) = request.packets.recv() {
+// Cut at a quiet 80 ms interval, leaving at least two seconds for the next
+// utterance. Use exact source indices so even 44.1 kHz input has no gaps.
+fn split(samples: &mut Vec<f32>, rate: usize) -> Option<Audio> {
+    if samples.len() < 24 * rate {
+        return None;
+    }
+    let from = 18 * rate;
+    let size = rate * 80 / 1000;
+    let index = samples[from..22 * rate]
+        .chunks_exact(size)
+        .enumerate()
+        .min_by_key(|(_, part)| part.iter().map(|x| x * x).sum::<f32>().to_bits())?
+        .0;
+    let rest = samples.split_off(from + index * size + size / 2);
+    Some(Audio {
+        samples: std::mem::replace(samples, rest),
+        rate,
+    })
+}
+
+fn process(request: &Request, model: &mut GigaAm) -> Result<Transcript> {
+    let mut result = Transcript::default();
+    for audio in &request.packets {
         if request.cancel.load(Relaxed) {
             break;
         }
-        match packet {
-            Packet::Audio(chunk) if !request.stopped.load(Relaxed) => {
-                if let (Some(state), Recognizer::GigaAm(giga)) = (&mut draft, &mut *model) {
-                    match state.push(giga, chunk, &request.cancel) {
-                        Ok(Some(text)) if !request.stopped.load(Relaxed) => {
-                            notify(Update::Partial(request.id, text));
-                        }
-                        Err(_) => {
-                            status("preview unavailable");
-                            draft = None;
-                        }
-                        _ => {}
-                    }
+        match model.transcribe(audio, &request.cancel) {
+            Ok(text) if !text.is_empty() => {
+                if !result.text.is_empty() {
+                    result.text.push(' ');
                 }
+                result.text.push_str(&text);
             }
-            Packet::Audio(_) => {}
-            Packet::Final(audio) => {
-                drop(draft);
-                return Some(model.transcribe(audio, &request.cancel));
-            }
+            Err(_) => result.incomplete = true,
+            _ => {}
         }
     }
-    None // Capture was cancelled or reported its own error.
+    result.incomplete |= request.interrupted.load(Relaxed);
+    if result.incomplete && result.text.is_empty() {
+        anyhow::bail!("Запись прервана · текст не распознан");
+    }
+    Ok(result)
 }
 
 fn worker(rx: Receiver<Job>, notify: Notify) {
@@ -116,33 +119,24 @@ fn worker(rx: Receiver<Job>, notify: Notify) {
             }
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        let (model, request) = match job {
-            Job::Prepare(model) => (model, None),
-            Job::Record(model, request) => (model, Some(request)),
-        };
-        if request.as_ref().is_some_and(|r| r.cancel.load(Relaxed)) {
+        if cached.is_none() {
+            cached = Some(GigaAm::load());
+        }
+        let Job::Record(request) = job else { continue };
+        if request.cancel.load(Relaxed) {
             continue;
         }
-        if !matches!(cached, Some((key, _)) if key == model) {
-            drop(cached.take());
-            cached = Some((model, Recognizer::load(model)));
-        }
-        let Some(request) = request else { continue };
-        let result = match cached.take().unwrap().1 {
-            Ok(mut decoder) => {
-                let result = process(&request, &mut decoder, notify);
-                if !matches!(result, Some(Err(_)))
-                    && (!request.cancel.load(Relaxed) || model == Model::GigaAm)
-                {
-                    cached = Some((model, Ok(decoder)));
+        let result = match cached.take().unwrap() {
+            Ok(mut model) => {
+                let result = process(&request, &mut model);
+                if result.is_ok() {
+                    cached = Some(Ok(model));
                 }
                 result
             }
-            Err(e) => Some(Err(e)),
+            Err(e) => Err(e),
         };
-        if let Some(result) = result
-            && !request.cancel.load(Relaxed)
-        {
+        if !request.cancel.load(Relaxed) {
             notify(Update::Finished(request.id, result));
         }
     }
@@ -156,21 +150,18 @@ impl Engine {
             .spawn(move || worker(rx, notify))?;
         Ok(Self { tx, notify })
     }
-
-    pub fn prepare(&self, model: Model) {
-        let _ = self.tx.send(Job::Prepare(model));
+    pub fn prepare(&self) {
+        let _ = self.tx.send(Job::Prepare);
     }
 
-    pub fn start(&self, id: u64, model: Model, auto_stop: bool, preview: bool) -> Result<Session> {
+    pub fn start(&self, id: u64) -> Result<Session> {
         let (stop, rx) = mpsc::channel();
         let meter = Arc::new(Meter::default());
         let cancel = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::new(AtomicBool::new(false));
         let session = Session {
             id,
             meter: meter.clone(),
             cancel: cancel.clone(),
-            stopped: stopped.clone(),
             stop,
         };
         let tx = self.tx.clone();
@@ -178,92 +169,83 @@ impl Engine {
         thread::Builder::new()
             .name("Microphone".into())
             .spawn(move || {
-                let record = || -> Result<()> {
-                    if cancel.load(Relaxed) {
-                        return Ok(());
+                if cancel.load(Relaxed) {
+                    return;
+                }
+                let mut mic = match Microphone::open(meter.clone()) {
+                    Ok(mic) => mic,
+                    Err(err) => {
+                        notify(Update::Finished(id, Err(err)));
+                        return;
                     }
-                    let mic = Microphone::open(meter.clone())?;
-                    let started = Instant::now();
-                    let (feed, packets) = mpsc::sync_channel(3);
-                    let request = Request {
-                        id,
-                        cancel: cancel.clone(),
-                        stopped: stopped.clone(),
-                        packets,
-                    };
-                    tx.send(Job::Record(model, request))
-                        .map_err(|_| anyhow::anyhow!("Модуль распознавания недоступен"))?;
-                    let mut detector = if auto_stop {
-                        Some(PauseDetector::new()?)
-                    } else {
-                        None
-                    };
-                    let preview = preview && model == Model::GigaAm;
-                    let interval = Duration::from_millis(if preview { 60 } else { 380 });
-                    notify(Update::Listening(id));
-                    let mut last_sample = 0;
-                    let mut last_change = started;
-                    let mut last_check = started;
-                    let mut index = 0;
-                    loop {
-                        match rx.recv_timeout(interval) {
-                            Ok(()) => break,
-                            Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                            Err(RecvTimeoutError::Timeout) => {}
-                        }
-                        if meter.failed.load(Relaxed) {
-                            bail!("Микрофон отключён");
-                        }
-                        let frames = meter.frames.load(Relaxed);
-                        if frames != last_sample {
-                            last_sample = frames;
-                            last_change = Instant::now();
-                        } else if last_change.elapsed() > Duration::from_secs(4) {
-                            bail!("Нет сигнала с микрофона");
-                        }
-                        if started.elapsed().as_secs() >= LIMIT_SECONDS as u64 {
-                            break;
-                        }
-                        if last_check.elapsed() >= Duration::from_millis(320)
-                            && let Some(detector) = &mut detector
-                            && let Some((len, tail)) = mic.tail()
-                        {
-                            last_check = Instant::now();
-                            if detector.ended(len, tail)? {
-                                break;
-                            }
-                        }
-                        if preview {
-                            // A slow cold start cannot block stop/Esc. Retry the
-                            // same packet on the next tick, never skip a word.
-                            for _ in 0..3 {
-                                if frames < packet_range(mic.rate(), index).end {
-                                    break;
-                                }
-                                let Some(window) = mic.packet(index) else {
-                                    break;
-                                };
-                                if feed.try_send(Packet::Audio(window)).is_err() {
-                                    break;
-                                }
-                                index += 1;
-                            }
-                        }
-                    }
-                    stopped.store(true, Relaxed);
-                    if cancel.load(Relaxed) {
-                        return Ok(());
-                    }
-                    let audio = mic.finish()?;
-                    notify(Update::Processing(id));
-                    feed.send(Packet::Final(audio))
-                        .context("Модуль распознавания недоступен")?;
-                    Ok(())
                 };
-                if let Err(err) = record()
-                    && !cancel.load(Relaxed)
+                let rate = mic.rate();
+                let mut samples = Vec::with_capacity(rate * 25);
+                let (feed, packets) = mpsc::sync_channel(2);
+                let interrupted = Arc::new(AtomicBool::new(false));
+                if tx
+                    .send(Job::Record(Request {
+                        id,
+                        packets,
+                        cancel: cancel.clone(),
+                        interrupted: interrupted.clone(),
+                    }))
+                    .is_err()
                 {
-                    notify(Update::Finished(id, Err(err)));
+                    notify(Update::Finished(
+                        id,
+                        Err(anyhow::anyhow!("Модуль распознавания недоступен")),
+                    ));
+                    return;
+                }
+                let mut last_change = Instant::now();
+                let mut listening = false;
+                let mut pending = None;
+                let failed = loop {
+                    if rx.recv_timeout(Duration::from_millis(40)) != Err(RecvTimeoutError::Timeout)
+                    {
+                        break false;
+                    }
+                    if meter.failed.load(Relaxed) {
+                        break true;
+                    }
+                    let before = samples.len();
+                    mic.drain(&mut samples);
+                    if samples.len() > before {
+                        last_change = Instant::now();
+                        if !listening {
+                            listening = true;
+                            notify(Update::Listening(id));
+                        }
+                    } else if last_change.elapsed() > Duration::from_secs(3) {
+                        break true;
+                    }
+                    if let Some(block) = split(&mut samples, rate) {
+                        match feed.try_send(block) {
+                            Ok(()) => {}
+                            Err(TrySendError::Disconnected(_)) => return,
+                            Err(TrySendError::Full(block)) => {
+                                pending = Some(block);
+                                break true;
+                            }
+                        }
+                    }
+                };
+                if cancel.load(Relaxed) {
+                    return;
+                }
+                mic.finish(&mut samples);
+                if failed || meter.failed.load(Relaxed) {
+                    interrupted.store(true, Relaxed);
+                    notify(Update::Interrupted(id));
+                }
+                // Drop the stream before any blocking sends. Closing feed after
+                // the tail commits this session, even after a device disconnect.
+                if let Some(block) = pending {
+                    let _ = feed.send(block);
+                }
+                if !samples.is_empty() {
+                    let _ = feed.send(Audio { samples, rate });
                 }
             })?;
         Ok(session)
@@ -273,148 +255,132 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::{RATE, packet_range};
-    use crate::gigaam::PACKET;
-    use std::path::Path;
-
-    fn request(audio: Audio, stopped: bool, cancel: bool) -> Request {
-        let (tx, packets) = mpsc::channel();
-        for i in 0.. {
-            let Some(data) = audio.samples.get(packet_range(audio.rate, i)) else {
-                break;
-            };
-            tx.send(Packet::Audio(Audio {
-                rate: audio.rate,
-                samples: data.to_vec(),
-            }))
-            .unwrap();
-        }
-        tx.send(Packet::Final(audio)).unwrap();
-        Request {
-            id: 19,
-            packets,
-            cancel: Arc::new(AtomicBool::new(cancel)),
-            stopped: Arc::new(AtomicBool::new(stopped)),
-        }
-    }
-
     #[test]
-    fn packet_clock_stays_aligned_for_five_minutes() {
-        for rate in [8000, 16000, 22050, 44100, 48000, 96000, 192000, 384000] {
-            let range = packet_range(rate, 900);
-            assert_eq!(range.start, rate * 288);
-            assert_eq!(range.end, rate * 288 + (rate * 33 + 50) / 100);
-            let count = (range.len() * RATE + rate / 2) / rate;
-            assert!(count.abs_diff(PACKET) <= 1);
-        }
-    }
-
-    #[test]
-    #[ignore = "uses the speech fixture and the bundled models from scripts/test.sh"]
-    fn gigaam_reloads_after_idle_and_model_switch() -> Result<()> {
-        let path = std::env::var_os("FNTYPE_TEST_WAV").context("missing FNTYPE_TEST_WAV")?;
-        // The worker drops the entire recognizer on timeout or a model change.
-        // Keep all loads in the same process, just like the menu bar app.
-        drop(Recognizer::load(Model::GigaAm)?);
-        for pass in 0..2 {
-            if pass == 1 {
-                drop(Recognizer::load(Model::Whisper(
-                    crate::speech::Language::Russian,
-                ))?);
+    fn hour_of_audio_has_no_lost_or_repeated_samples() {
+        let rate = 8000;
+        let mut samples = vec![];
+        let mut consumed = 0;
+        let mut verify = |data: Vec<f32>| {
+            for value in data {
+                assert_eq!(value, (consumed % 65521) as f32);
+                consumed += 1;
             }
-            let mut model = Recognizer::load(Model::GigaAm)?;
-            let recording = request(Audio::read(Path::new(&path))?, false, false);
-            let mut preview = false;
-            let text = process(&recording, &mut model, |update| {
-                preview |= matches!(update, Update::Partial(19, ref s) if !s.is_empty());
-            })
-            .unwrap()?;
-            assert!(preview);
-            assert!(text.contains("голосового ввода"));
+        };
+        for second in 0..3601 {
+            samples.extend((second * rate..(second + 1) * rate).map(|n| (n % 65521) as f32));
+            if let Some(part) = split(&mut samples, rate) {
+                verify(part.samples);
+            }
+            assert!(samples.len() < 24 * rate);
+        }
+        verify(samples);
+        assert_eq!(consumed, 3601 * rate);
+    }
+
+    #[test]
+    #[ignore = "requires the local recognition models"]
+    fn silent_stops_are_empty_but_a_disconnected_microphone_is_an_error() -> Result<()> {
+        let mut model = GigaAm::load()?;
+        for (id, count) in [0, 1, 1920, 4800, 48000, 144000].into_iter().enumerate() {
+            let (tx, packets) = mpsc::channel();
+            if count > 0 {
+                tx.send(Audio {
+                    rate: 48000,
+                    samples: vec![0.; count],
+                })
+                .unwrap();
+            }
+            drop(tx);
+            let request = Request {
+                id: id as u64,
+                cancel: Arc::new(false.into()),
+                interrupted: Arc::new(false.into()),
+                packets,
+            };
+            let result = process(&request, &mut model)?;
+            assert!(!result.incomplete && result.text.is_empty());
+            request.interrupted.store(true, Relaxed);
+            assert!(process(&request, &mut model).is_err());
         }
         Ok(())
     }
 
     #[test]
-    #[ignore = "uses the speech fixture and the bundled models from scripts/test.sh"]
-    fn preview_stop_cancel_noise_and_fresh_state() -> Result<()> {
-        let path = std::env::var_os("FNTYPE_TEST_WAV").context("missing FNTYPE_TEST_WAV")?;
-        let read = || Audio::read(Path::new(&path));
-        let mut model = Recognizer::load(Model::GigaAm)?;
-        let no_partial = |_: Update| panic!("late or spurious partial");
-        let cancelled = request(read()?, false, true);
-        assert!(process(&cancelled, &mut model, no_partial).is_none());
-        let stopped = request(read()?, true, false);
-        let final_text = process(&stopped, &mut model, no_partial).unwrap()?;
-        assert!(final_text.contains("голосового ввода"));
-        let mut partials = vec![];
-        let recording = request(read()?, false, false);
-        let result = process(&recording, &mut model, |update| {
-            let Update::Partial(19, draft) = update else {
-                panic!("unexpected update");
-            };
-            assert!(!draft.is_empty());
-            assert_ne!(partials.last(), Some(&draft));
-            partials.push(draft);
-        })
-        .unwrap()?;
-        assert!(partials.len() >= 3);
-        assert!(partials.first().unwrap().len() < final_text.len());
-        assert!(partials.last().unwrap().contains("голосового ввода"));
-        assert_eq!(result, final_text);
-        let mut seed = 1u32;
-        for amplitude in [0., 0.0001, 0.002, 0.08] {
-            let samples = (0..2 * RATE)
-                .map(|_| {
-                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                    (seed as i32 as f32 / i32::MAX as f32) * amplitude
-                })
-                .collect();
-            let noise = request(
-                Audio {
-                    samples,
-                    rate: RATE,
-                },
-                false,
-                false,
-            );
-            assert_eq!(process(&noise, &mut model, no_partial).unwrap()?, "");
+    #[ignore = "requires scripts/test.sh speech fixture"]
+    fn interrupted_recording_keeps_previous_segments_and_tail() -> Result<()> {
+        use anyhow::Context;
+        use std::path::Path;
+        let path = std::env::var_os("FNTYPE_TEST_WAV").context("missing fixture")?;
+        let (tx, packets) = mpsc::channel();
+        for _ in 0..2 {
+            tx.send(Audio::read(Path::new(&path))?).unwrap();
         }
-        let mut quiet = read()?.at_16k()?;
-        for x in &mut quiet {
-            *x *= 0.015;
-        }
-        let mut samples = vec![0.; 2 * RATE];
-        samples.extend_from_slice(&quiet);
-        samples.resize(samples.len() + 3 * RATE, 0.);
-        samples.extend_from_slice(&quiet);
-        let paused = request(
-            Audio {
-                samples,
-                rate: RATE,
-            },
-            false,
-            false,
-        );
-        let mut last = String::new();
-        let text = process(&paused, &mut model, |update| {
-            if let Update::Partial(_, text) = update {
-                last = text;
+        drop(tx);
+        let request = Request {
+            id: 1,
+            cancel: Arc::new(false.into()),
+            interrupted: Arc::new(true.into()),
+            packets,
+        };
+        let mut model = GigaAm::load()?;
+        let result = process(&request, &mut model)?;
+        assert!(result.incomplete);
+        assert_eq!(result.text.matches("голосового ввода").count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "six minutes of synthetic microphone input, uses scripts/test.sh"]
+    fn six_minutes_with_pauses_and_a_final_word() -> Result<()> {
+        repeat_fixture(37, true)
+    }
+
+    #[test]
+    #[ignore = "continuous speech using scripts/test.sh"]
+    fn back_to_back_phrases_past_five_minutes() -> Result<()> {
+        repeat_fixture(54, false)
+    }
+
+    fn repeat_fixture(repeats: usize, pad: bool) -> Result<()> {
+        use anyhow::Context;
+        let path = std::env::var_os("FNTYPE_TEST_WAV").context("missing fixture")?;
+        let audio = Audio::read(std::path::Path::new(&path))?;
+        let rate = audio.rate;
+        let (tx, packets) = mpsc::sync_channel(2);
+        let request = Request {
+            id: 2,
+            cancel: Arc::new(false.into()),
+            interrupted: Arc::new(false.into()),
+            packets,
+        };
+        let mut model = GigaAm::load()?;
+        let producer = thread::spawn(move || {
+            let mut phrase = audio.samples;
+            assert!(phrase.len() < 10 * rate);
+            let last = phrase.len();
+            if pad {
+                phrase.resize(10 * rate, 0.);
             }
-        })
-        .unwrap()?;
-        assert_eq!(text.matches("голосового ввода").count(), 2);
-        assert_eq!(last.matches("голосового ввода").count(), 2);
-        let mid = request(read()?, false, false);
-        let mut seen = 0;
-        assert!(
-            process(&mid, &mut model, |_| {
-                seen += 1;
-                mid.cancel.store(true, Relaxed);
-            })
-            .is_none()
-        );
-        assert_eq!(seen, 1);
+            assert!(phrase.len() * (repeats - 1) + last > 300 * rate);
+            let mut samples = vec![];
+            for i in 0..repeats {
+                if i + 1 == repeats {
+                    phrase.truncate(last);
+                }
+                for chunk in phrase.chunks(rate / 25) {
+                    samples.extend_from_slice(chunk);
+                    if let Some(part) = split(&mut samples, rate) {
+                        tx.send(part).unwrap();
+                    }
+                }
+            }
+            tx.send(Audio { rate, samples }).unwrap();
+        });
+        let result = process(&request, &mut model)?;
+        producer.join().unwrap();
+        assert!(!result.incomplete);
+        assert_eq!(result.text.matches("голосового ввода").count(), repeats);
+        assert_eq!(result.text.matches("открытом окне").count(), repeats);
         Ok(())
     }
 }

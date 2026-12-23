@@ -1,6 +1,6 @@
-//! GigaAM v4 E2E RNN-T. One set of weights handles 320 ms streaming packets
-//! and the final full-context pass. Caches belong only to a single utterance.
+//! GigaAM v4 E2E RNN-T with full context per utterance.
 mod features;
+mod vad;
 
 use anyhow::{Context, Result, ensure};
 use ort::{
@@ -14,13 +14,13 @@ use std::{
     sync::LazyLock,
     sync::atomic::{AtomicBool, Ordering::Relaxed},
 };
-use whisper_rs::WhisperVadContext;
+use vad::Vad;
 
 use crate::{
     audio::{Audio, RATE},
-    speech::{load_vad, model_path, normalize, speech_ranges, suspicious, vad_signal},
+    speech::{model_path, normalize, suspicious, vad_signal},
 };
-use features::{BANDS, Features, HOP};
+use features::{BANDS, Features};
 
 // ort permits a single environment for the process, even after every session
 // has been dropped. Only the model sessions should expire on idle or a switch.
@@ -30,9 +30,6 @@ static ORT_ENV: LazyLock<ort::Result<Environment>> =
 const BLANK: usize = 1024;
 const HIDDEN: usize = 320;
 const CHANNELS: usize = 768;
-const CONTEXT: usize = 8; // 8 encoder frames × 40 ms.
-pub const STRIDE: usize = CONTEXT * 4 * HOP;
-pub const PACKET: usize = STRIDE + HOP;
 const MAX_SEGMENT: usize = 24 * RATE;
 
 pub struct GigaAm {
@@ -42,7 +39,7 @@ pub struct GigaAm {
     decoder: Session,
     joint: Session,
     pieces: Vec<String>,
-    vad: WhisperVadContext,
+    vad: Vad,
 }
 
 struct Stream {
@@ -52,70 +49,8 @@ struct Stream {
     text: String,
 }
 
-#[derive(Default)]
-pub struct Draft {
-    state: Option<Stream>,
-    previous: Vec<f32>,
-    quiet: usize,
-    published: String,
-}
-
-impl Draft {
-    /// Avoid spurious words on noise. Keep one packet of pre-roll for quiet
-    /// consonants, then run a short tail for punctuation at a pause.
-    pub fn push(
-        &mut self,
-        model: &mut GigaAm,
-        audio: Audio,
-        cancel: &AtomicBool,
-    ) -> Result<Option<String>> {
-        let mut pcm = audio.at_16k()?;
-        pcm.resize(PACKET, 0.);
-        let mut tail = Vec::with_capacity(2 * STRIDE);
-        if !self.previous.is_empty() {
-            tail.extend_from_slice(&self.previous[..STRIDE]);
-        }
-        tail.extend_from_slice(&pcm[..STRIDE]);
-        model.vad.detect_speech(&vad_signal(&tail))?;
-        let voiced = model
-            .vad
-            .probabilities()
-            .windows(3)
-            .any(|w| w.iter().all(|&p| p >= 0.38));
-        if voiced {
-            let resume = self.state.is_none() || self.quiet > 2;
-            if self.state.is_none() {
-                self.state = Some(model.stream()?);
-            }
-            if resume
-                && !self.previous.is_empty()
-                && let Some(state) = &mut self.state
-            {
-                model.partial(state, &self.previous, cancel)?;
-            }
-            self.quiet = 0;
-        } else {
-            self.quiet += 1;
-        }
-        self.previous = pcm;
-        if self.quiet > 2 || cancel.load(Relaxed) {
-            return Ok(None);
-        }
-        let Some(state) = &mut self.state else {
-            return Ok(None);
-        };
-        model.partial(state, &self.previous, cancel)?;
-        let text = normalize(&state.text);
-        if text.is_empty() || text == self.published {
-            return Ok(None);
-        }
-        self.published.clone_from(&text);
-        Ok(Some(text))
-    }
-}
-
 fn session(env: &Environment, name: &str, threads: usize) -> Result<Session> {
-    let path = model_path(&format!("gigaam-v4/{name}.onnx"))?;
+    let path = model_path(name)?;
     // On macOS ort otherwise adds Core ML even with CPU configured. Partitioning
     // this dynamic INT8 graph costs more than running it entirely on CPU.
     let options = || -> ort::Result<_> {
@@ -128,7 +63,7 @@ fn session(env: &Environment, name: &str, threads: usize) -> Result<Session> {
     };
     options()?
         .commit_from_file(path)
-        .with_context(|| format!("Ошибка загрузки GigaAM ({name})"))
+        .with_context(|| format!("Ошибка загрузки модели ({name})"))
 }
 
 fn scalar(n: i64) -> ort::Result<DynValue> {
@@ -182,12 +117,12 @@ impl GigaAm {
         ensure!(pieces.len() == BLANK, "Неизвестный словарь GigaAM");
         Ok(Self {
             features: Features::new(),
-            front: session(env, "frontend", 1)?,
-            encoder: session(env, "step", 2)?,
-            decoder: session(env, "decoder", 1)?,
-            joint: session(env, "joint", 1)?,
+            front: session(env, "gigaam-v4/frontend.onnx", 1)?,
+            encoder: session(env, "gigaam-v4/step.onnx", 2)?,
+            decoder: session(env, "gigaam-v4/decoder.onnx", 1)?,
+            joint: session(env, "gigaam-v4/joint.onnx", 1)?,
             pieces,
-            vad: load_vad()?,
+            vad: Vad::load(env)?,
         })
     }
 
@@ -218,13 +153,7 @@ impl GigaAm {
         })
     }
 
-    fn decode(
-        &mut self,
-        state: &mut Stream,
-        pcm: &[f32],
-        context: i64,
-        cancel: &AtomicBool,
-    ) -> Result<()> {
+    fn decode(&mut self, state: &mut Stream, pcm: &[f32], cancel: &AtomicBool) -> Result<()> {
         let (mel, valid) = self.features.extract(pcm)?;
         let features = Tensor::from_array(([1, BANDS, mel.len() / BANDS], mel))?.into_dyn();
         let (features, count) = advance(
@@ -234,7 +163,7 @@ impl GigaAm {
         )?;
         let (encoded, length) = advance(
             &mut self.encoder,
-            [features, count, scalar(context)?],
+            [features, count, scalar(-1)?],
             &mut state.encoder,
         )?;
         let (shape, data) = encoded.try_extract_tensor::<f32>()?;
@@ -286,24 +215,19 @@ impl GigaAm {
         Ok(())
     }
 
-    fn partial(&mut self, state: &mut Stream, pcm: &[f32], cancel: &AtomicBool) -> Result<()> {
-        ensure!(pcm.len() == PACKET, "Неверная длина пакета GigaAM");
-        self.decode(state, pcm, CONTEXT as i64, cancel)
-    }
-
     pub fn transcribe(&mut self, audio: Audio, cancel: &AtomicBool) -> Result<String> {
         let pcm = audio.at_16k()?;
         if pcm.len() < RATE / 10 || cancel.load(Relaxed) {
             return Ok(String::new());
         }
-        let speech = speech_ranges(&mut self.vad, &vad_signal(&pcm))?;
+        let speech = self.vad.ranges(&vad_signal(&pcm))?;
         let mut text = String::new();
         for range in utterances(&pcm, &speech) {
             if cancel.load(Relaxed) {
                 return Ok(String::new());
             }
             let mut part = self.stream()?;
-            self.decode(&mut part, &pcm[range.clone()], -1, cancel)?;
+            self.decode(&mut part, &pcm[range.clone()], cancel)?;
             ensure!(
                 !suspicious(&part.text, range.len()),
                 "Не удалось надёжно распознать речь"

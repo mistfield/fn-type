@@ -14,12 +14,20 @@ use objc2_foundation::{NSRange, NSString, ns_string};
 
 pub struct Setup {
     pub window: Retained<NSWindow>,
+    subtitle: Retained<NSTextField>,
     mic: Retained<NSButton>,
     access: Retained<NSButton>,
     access_caption: Retained<NSTextField>,
     granted: [Retained<NSTextField>; 2],
     close: Retained<NSButton>,
     test: Retained<NSTextField>,
+    history: Retained<NSTextField>,
+    older: Retained<NSButton>,
+    newer: Retained<NSButton>,
+    copy: Retained<NSButton>,
+    clear: Retained<NSButton>,
+    sound: Retained<NSButton>,
+    quit: Retained<NSButton>,
 }
 
 impl Setup {
@@ -67,16 +75,16 @@ impl Setup {
             mtm,
             &view,
             "FnType",
-            rect(94., 430., 330., 33.),
+            rect(94., 556., 330., 33.),
             26.,
             0.39,
             &primary,
         );
-        label(
+        let subtitle = label(
             mtm,
             &view,
             "Голосовой ввод без интернета",
-            rect(95., 407., 368., 20.),
+            rect(95., 533., 368., 20.),
             14.,
             0.,
             &secondary,
@@ -86,7 +94,7 @@ impl Setup {
                 mtm,
                 &view,
                 "fn",
-                rect(x, 336., 37., 22.),
+                rect(x, 462., 37., 22.),
                 16.,
                 0.35,
                 &rgb(0x141414, 1.),
@@ -96,8 +104,8 @@ impl Setup {
         label(
             mtm,
             &view,
-            "Нажмите дважды и говорите",
-            rect(145., 347., 320., 22.),
+            "Дважды нажмите Fn",
+            rect(145., 473., 320., 22.),
             16.,
             0.28,
             &NSColor::whiteColor(),
@@ -105,20 +113,20 @@ impl Setup {
         label(
             mtm,
             &view,
-            "Ещё два нажатия вставят текст. Esc для отмены.",
-            rect(145., 324., 320., 18.),
+            "Говорите после сигнала. Ещё два Fn для вставки.",
+            rect(145., 450., 320., 18.),
             12.1,
             0.,
             &rgb(0xd2d2d2, 1.),
         );
 
-        title("Микрофон", 267.);
-        body("Запись только во время диктовки", 248.);
-        let mic = button(MIC, "Разрешить", 251.);
-        title("Универсальный доступ", 206.);
-        let access_caption = body("Для двойного Fn и ввода текста", 187.);
-        let access = button(ACCESS, "Разрешить", 190.);
-        let granted = [257., 196.].map(|y| {
+        title("Микрофон", 393.);
+        body("Запись только во время диктовки", 374.);
+        let mic = button(MIC, "Разрешить", 377.);
+        title("Универсальный доступ", 332.);
+        let access_caption = body("Для двойного Fn и ввода текста", 313.);
+        let access = button(ACCESS, "Разрешить", 316.);
+        let granted = [383., 322.].map(|y| {
             let state = label(
                 mtm,
                 &view,
@@ -132,28 +140,125 @@ impl Setup {
             state.setHidden(true);
             state
         });
-        title("Клавиша Fn / Globe", 147.);
-        body("Выберите «Ничего не делать» (Do Nothing)", 128.);
-        button(KEYBOARD, "Клавиатура…", 131.);
+        title("Клавиша Fn / Globe", 273.);
+        body("Выберите «Ничего не делать» (Do Nothing)", 254.);
+        button(KEYBOARD, "Клавиатура…", 257.);
 
         let test = NSTextField::textFieldWithString(ns_string!(""), mtm);
-        test.setFrame(rect(28., 80., WIDTH - 56., 29.));
+        test.setFrame(rect(28., 206., WIDTH - 56., 29.));
         test.setFont(Some(&NSFont::systemFontOfSize(14.)));
         test.setEnabled(false);
         view.addSubview(&test);
 
-        body("FnType останется в строке меню", 22.);
+        title("Сигнал готовности микрофона", 151.);
+        let sound = button(SOUND, "", 146.);
+        title("Последние диктовки", 116.);
+        let history = label(
+            mtm,
+            &view,
+            "",
+            rect(28., 84., 294., 20.),
+            13.,
+            0.,
+            &secondary,
+        );
+        history.setUsesSingleLineMode(true);
+        history.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+        let older = button(OLDER, "‹", 110.);
+        older.setFrame(rect(322., 110., 35., 32.));
+        let newer = button(NEWER, "›", 110.);
+        newer.setFrame(rect(360., 110., 35., 32.));
+        let clear = button(CLEAR, "Очистить", 110.);
+        clear.setFrame(rect(398., 110., 78., 32.));
+        let copy = button(COPY, "Скопировать", 77.);
+        let quit = button(QUIT, "Выйти", 15.);
+        quit.setFrame(rect(22., 15., 86., 32.));
+        label(
+            mtm,
+            &view,
+            "FnType работает в фоне",
+            rect(120., 22., 215., 18.),
+            12.,
+            0.,
+            &secondary,
+        );
+
         let close = button(DONE, "Позже", 15.);
         window.center();
         Self {
             window,
+            subtitle,
             mic,
             access,
             access_caption,
             granted,
             close,
             test,
+            history,
+            older,
+            newer,
+            copy,
+            sound,
+            clear,
+            quit,
         }
+    }
+
+    // Keep error details accessible without bringing the settings window
+    // to the front or covering the user's editor with a line of text.
+    pub fn issue(&self, message: Option<&str>) {
+        let label = &self.subtitle;
+        if let Some(message) = message {
+            let text = NSString::from_str(message);
+            label.setFrame(rect(95., 519., 380., 34.));
+            label.setFont(Some(&NSFont::systemFontOfSize(12.5)));
+            label.setUsesSingleLineMode(false);
+            label.setMaximumNumberOfLines(2);
+            label.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByWordWrapping);
+            label.setTextColor(Some(&NSColor::labelColor()));
+            label.setStringValue(&text);
+            label.setToolTip(Some(&text));
+        } else {
+            label.setFrame(rect(95., 533., 368., 20.));
+            label.setFont(Some(&NSFont::systemFontOfSize(14.)));
+            label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            label.setStringValue(ns_string!("Голосовой ввод без интернета"));
+            label.setToolTip(None);
+        }
+    }
+
+    pub fn copied(&self, copied: bool) {
+        self.copy.setTitle(if copied {
+            ns_string!("Скопировано")
+        } else {
+            ns_string!("Скопировать")
+        });
+    }
+
+    pub fn controls(&self, sound: bool, busy: bool) {
+        self.sound.setTitle(if sound {
+            ns_string!("Сигнал вкл.")
+        } else {
+            ns_string!("Сигнал выкл.")
+        });
+        self.quit.setEnabled(!busy);
+    }
+
+    pub fn history(&self, entries: &std::collections::VecDeque<String>, index: usize) {
+        self.older.setEnabled(index + 1 < entries.len());
+        self.newer.setEnabled(index > 0);
+        self.clear.setEnabled(!entries.is_empty());
+        self.copy.setEnabled(!entries.is_empty());
+        let value = match entries.get(index) {
+            Some(text) => format!(
+                "{} / {}   {}",
+                index + 1,
+                entries.len(),
+                text.chars().take(60).collect::<String>()
+            ),
+            None => "До 10 текстов в памяти до сна или выхода".into(),
+        };
+        self.history.setStringValue(&NSString::from_str(&value));
     }
 
     pub fn update(&self, info: Access) {

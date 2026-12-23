@@ -38,26 +38,36 @@ scripts/signing.sh check "$stage/FnType.app" "$dest" "$migration"
 
 running() { ps -ax -o comm= | grep -Fxq "$dest/Contents/MacOS/FnType"; }
 code_hash() { codesign -dv --verbose=4 "$1" 2>&1 | sed -n 's/^CandidateCDHashFull sha256=//p'; }
+retire_build() {
+    # Leave only the installed application visible to Launch Services.
+    # A concurrent new build must not be removed.
+    installed=$(code_hash "$dest")
+    if test -n "$installed" && test "$installed" = "$(code_hash "$source_app")"; then
+        mv "$source_app" "$stage/built.app"
+    fi
+}
 if test -e "$dest"; then
     codesign --verify --deep --strict "$dest"
     current=$(code_hash "$dest")
     if test -n "$current" && test "$current" = "$(code_hash "$stage/FnType.app")"; then
         echo 'Уже установлена эта сборка FnType.'
         if ! running; then open "$dest"; fi
+        retire_build
         exit 0
     fi
-    # Save the last working copy before requesting a graceful termination.
+    # A single rollback archive cannot be indexed as a second application.
     mkdir -p dist/backups
-    backup=$(mktemp -d "$PWD/dist/backups/update.XXXXXXXX")
-    cp -cR "$dest" "$backup/FnType.app" || ditto "$dest" "$backup/FnType.app"
-    codesign --verify --deep --strict "$backup/FnType.app"
-    echo "Резервная копия — $backup/FnType.app"
+    backup="$PWD/dist/backups/FnType-previous.zip"
+    ditto -c -k --keepParent --zlibCompressionLevel 0 "$dest" "$stage/previous.zip"
+    unzip -tq "$stage/previous.zip"
+    mv -f "$stage/previous.zip" "$backup"
+    echo "Резервная копия — $backup"
     if running && test "$restart" = yes; then
         osascript -l JavaScript scripts/quit-idle.js "$dest"
         for i in 1 2 3 4 5 6 7 8 9 10; do running || break; sleep 0.5; done
     fi
     if running; then
-        echo 'Сначала закройте FnType через значок в строке меню.' >&2
+        echo 'Откройте FnType и нажмите «Выйти».' >&2
         exit 1
     fi
     mv "$dest" "$stage/old.app"
@@ -70,8 +80,16 @@ launch() {
         open "$dest"
     fi
 }
-if ! launch; then
+started() {
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        if running; then sleep 1; running && return 0; fi
+        sleep 0.5
+    done
+    return 1
+}
+if ! launch || ! started; then
     mv "$dest" "$stage/failed.app"
     exit 1
 fi
+retire_build
 echo "Установлено — $dest"

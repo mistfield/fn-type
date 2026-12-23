@@ -1,8 +1,8 @@
 //! Mono capture on the default Core Audio input. No files or sockets on the live path.
 use std::path::Path;
 use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed},
+    Arc,
+    atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -10,10 +10,10 @@ use cpal::{
     FromSample, Sample, SampleFormat, SizedSample,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
+use rtrb::{Consumer, Producer, RingBuffer};
 use rubato::{FftFixedInOut, Resampler};
 
 pub const RATE: usize = 16_000;
-pub const LIMIT_SECONDS: usize = 300;
 
 pub struct Audio {
     pub samples: Vec<f32>,
@@ -23,7 +23,6 @@ pub struct Audio {
 #[derive(Default)]
 pub struct Meter {
     amplitude: AtomicU32,
-    pub frames: AtomicUsize,
     pub failed: AtomicBool,
 }
 
@@ -31,13 +30,28 @@ impl Meter {
     /// Peak of the RMS levels since the last UI frame, scaled to 0..1.
     pub fn level(&self) -> f32 {
         let rms = f32::from_bits(self.amplitude.swap(0, Relaxed));
-        ((rms.max(1e-4).log10() + 3.0) / 2.4).clamp(0.0, 1.0)
+        scale(rms)
     }
+}
+
+fn scale(rms: f32) -> f32 {
+    ((rms.max(1e-4).log10() + 3.0) / 2.4).clamp(0.0, 1.0)
+}
+
+pub fn demo_levels(path: &Path) -> Result<Vec<f32>> {
+    let audio = Audio::read(path)?;
+    Ok(audio
+        .samples
+        .chunks(audio.rate / 30)
+        .map(|samples| {
+            scale((samples.iter().map(|v| v * v).sum::<f32>() / samples.len() as f32).sqrt())
+        })
+        .collect())
 }
 
 pub struct Microphone {
     stream: cpal::Stream,
-    buffer: Arc<Mutex<Vec<f32>>>,
+    buffer: Consumer<f32>,
     rate: usize,
 }
 
@@ -58,8 +72,8 @@ impl Microphone {
             "Неизвестный формат микрофона"
         );
 
-        // Reserve virtual memory once. The audio callback never reallocates or waits.
-        let buffer = Arc::new(Mutex::new(Vec::with_capacity(rate * LIMIT_SECONDS)));
+        // The real-time callback never allocates, waits or competes for a lock.
+        let (writer, buffer) = RingBuffer::new(rate * 4);
         let stream = match config.sample_format() {
             SampleFormat::F32 => input::<f32>,
             SampleFormat::F64 => input::<f64>,
@@ -67,7 +81,7 @@ impl Microphone {
             SampleFormat::I32 => input::<i32>,
             SampleFormat::U16 => input::<u16>,
             _ => bail!("Формат микрофона не поддерживается"),
-        }(&device, config.into(), buffer.clone(), meter)
+        }(&device, config.into(), writer, meter)
         .context("Не удалось открыть микрофон")?;
         stream.play().context("Не удалось включить микрофон")?;
         Ok(Self {
@@ -77,80 +91,56 @@ impl Microphone {
         })
     }
 
-    // Copy only a short rolling window. Do not hold the audio lock during VAD.
-    pub fn tail(&self) -> Option<(usize, Audio)> {
-        let mut samples = Vec::with_capacity(self.rate);
-        let buffer = self.buffer.try_lock().ok()?;
-        let offset = buffer.len().saturating_sub(self.rate);
-        samples.extend_from_slice(&buffer[offset..]);
-        Some((
-            buffer.len(),
-            Audio {
-                samples,
-                rate: self.rate,
-            },
-        ))
+    pub fn drain(&mut self, out: &mut Vec<f32>) {
+        drain(&mut self.buffer, out);
     }
 
-    pub fn finish(self) -> Result<Audio> {
+    pub fn finish(mut self, out: &mut Vec<f32>) {
         drop(self.stream);
-        let mut samples = self
-            .buffer
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Ошибка записи"))?;
-        ensure!(!samples.is_empty(), "Нет звука с микрофона");
-        Ok(Audio {
-            samples: std::mem::take(&mut *samples),
-            rate: self.rate,
-        })
-    }
-
-    /// Reserve outside the lock. Only one short copy competes with Core Audio.
-    pub fn packet(&self, index: usize) -> Option<Audio> {
-        let range = packet_range(self.rate, index);
-        let mut samples = Vec::with_capacity(range.len());
-        samples.extend_from_slice(self.buffer.try_lock().ok()?.get(range)?);
-        Some(Audio {
-            samples,
-            rate: self.rate,
-        })
+        drain(&mut self.buffer, out);
     }
 }
 
-pub fn packet_range(rate: usize, index: usize) -> std::ops::Range<usize> {
-    use crate::gigaam::{PACKET, STRIDE};
-    // Calculate each edge from the absolute sample clock, including 44.1 kHz.
-    let at = |i| (i * rate + RATE / 2) / RATE;
-    at(index * STRIDE)..at(index * STRIDE + PACKET)
+fn drain(buffer: &mut Consumer<f32>, out: &mut Vec<f32>) {
+    let count = buffer.slots();
+    if let Ok(chunk) = buffer.read_chunk(count) {
+        let (a, b) = chunk.as_slices();
+        out.extend_from_slice(a);
+        out.extend_from_slice(b);
+        chunk.commit_all();
+    }
 }
 
 fn input<T: SizedSample + Sample>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
-    buffer: Arc<Mutex<Vec<f32>>>,
+    mut buffer: Producer<f32>,
     meter: Arc<Meter>,
 ) -> Result<cpal::Stream, cpal::Error>
 where
     f32: FromSample<T>,
 {
     let channels = config.channels as usize;
-    let max_len = config.sample_rate as usize * LIMIT_SECONDS;
+
     let errors = meter.clone();
     device.build_input_stream(
         config,
         move |data: &[T], _| {
-            let Ok(mut buf) = buffer.try_lock() else {
-                return;
-            };
-            let start = buf.len();
-            for frame in data.chunks_exact(channels).take(max_len - start) {
-                buf.push(mono(frame));
+            let mut power = 0.;
+            let mut count = 0;
+            for frame in data.chunks_exact(channels) {
+                let value = mono(frame);
+                if buffer.push(value).is_err() {
+                    meter.failed.store(true, Relaxed);
+                    break;
+                }
+                power += value * value;
+                count += 1;
             }
-            if buf.len() != start {
-                let power =
-                    buf[start..].iter().map(|s| s * s).sum::<f32>() / (buf.len() - start) as f32;
-                meter.amplitude.fetch_max(power.sqrt().to_bits(), Relaxed);
-                meter.frames.store(buf.len(), Relaxed);
+            if count > 0 {
+                meter
+                    .amplitude
+                    .fetch_max((power / count as f32).sqrt().to_bits(), Relaxed);
             }
         },
         move |error| {
@@ -187,10 +177,6 @@ impl Audio {
         ensure!(
             (8000..=384000).contains(&rate) && channels > 0,
             "Неподдерживаемая частота или число каналов"
-        );
-        ensure!(
-            reader.duration() as usize <= rate * LIMIT_SECONDS,
-            "Файл длиннее 5 минут"
         );
         let data = match spec.sample_format {
             hound::SampleFormat::Float => reader.samples::<f32>().collect::<Result<Vec<_>, _>>()?,
@@ -238,6 +224,23 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_capture_ring_drains_in_order_including_final_samples() {
+        let (mut tx, mut rx) = RingBuffer::new(5);
+        let mut out = vec![];
+        for n in 1..=4 {
+            tx.push(n as f32).unwrap();
+        }
+        drain(&mut rx, &mut out);
+        for n in 5..=9 {
+            tx.push(n as f32).unwrap();
+        }
+        drop(tx);
+        drain(&mut rx, &mut out);
+        drain(&mut rx, &mut out);
+        assert_eq!(out, vec![1., 2., 3., 4., 5., 6., 7., 8., 9.]);
+    }
 
     #[test]
     fn channels_and_formats() {

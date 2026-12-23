@@ -2,7 +2,7 @@
 
 [Русский](recognition.ru.md) · [Back to FnType](../README.md) · [Run the benchmark](#run-the-benchmark)
 
-[**GigaAM v4**](https://huggingface.co/ai-sage/GigaAM-v4) made the fewest errors on these 192 Russian recordings. It also uses the same model for live words and the final transcript. FnType uses it by default. Whisper is available for other languages and automatic language detection.
+[**GigaAM v4**](https://huggingface.co/ai-sage/GigaAM-v4) made the fewest errors on these 192 Russian recordings. As of version 0.4 it is the only recognizer in FnType.
 
 ## Results
 
@@ -44,23 +44,21 @@ Scoring ignores case and punctuation, treats `ё` as `е` and spells out numbers
 
 </details>
 
-## Why FnType uses two passes
+## Long dictations
 
 A live preview trades some accuracy for speed. In a separate test of the same GigaAM export without speech detection, WER was **9.73%** at a 160 ms step, **8.97%** at 320 ms and **5.42%** on whole utterances.
 
-FnType updates the draft every 320 ms when the text changes. After you stop, it processes the original recording again with the context of each phrase. It splits long recordings at pauses or quiet points into segments of up to 24 seconds.
-
-On a six-second sample spoken by the macOS voice Milena, the first draft contained “Привет” at 0.65 seconds of audio. There were 14 updates and the final pass took 133 ms. In a five-minute test with a language switch near the end, there were 670 updates. Processing an audio packet took a median of 13 ms. The final pass took 5.48 seconds. The first-word timestamp comes from the WAV. Device startup, model loading and drawing the panel add latency.
+FnType 0.4 processes audio in chunks without displaying drafts. Once 24 seconds have accumulated, it searches for a quiet spot between seconds 18 and 22 and sends audio up to the midpoint of that spot to the recognizer. The remaining samples start the next chunk.
 
 ## Run the benchmark
 
 Build FnType first. From the repository root, run the following command with [uv](https://docs.astral.sh/uv/).
 
 ```sh
-uv run --python 3.12 scripts/bench_ru.py --models gigaam ru para nemo
+uv run --python 3.12 scripts/bench_ru.py --models gigaam para nemo
 ```
 
-The command downloads about 2.3 GiB of public datasets and weights to `target/bench-ru`, checks the SHA-256 hashes pinned in the script and removes temporary WAVs on exit. Omit `--models gigaam ru para nemo` to test only the two bundled recognizers.
+Without `--models` the script tests GigaAM alone. Downloading datasets and additional models requires internet access.
 
 On Apple silicon, the two MLX models need about 1.6 GiB of additional weights.
 
@@ -68,4 +66,4 @@ On Apple silicon, the two MLX models need about 1.6 GiB of additional weights.
 uv run --python 3.12 --with mlx-audio==0.6.13 scripts/bench_ru.py --models qwen unified
 ```
 
-The script uses the current build in `dist/FnType.app`. To measure Whisper on a saved 0.1.1 build, pass `--models ru --bin dist/backups/0.1.1/FnType.app/Contents/MacOS/FnType` if you have that copy. The benchmark and its Python dependencies are optional and run separately from the app.
+To benchmark the installed version, pass `--bin ~/Applications/FnType.app/Contents/MacOS/FnType`.

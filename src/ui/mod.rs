@@ -1,7 +1,5 @@
 mod art;
-mod caption;
 mod hud;
-mod menu;
 pub mod preview;
 mod setup;
 
@@ -9,21 +7,18 @@ use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{NSColor, NSFont, NSTextField, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
-pub use hud::Hud;
-pub use menu::{Menu, Preferences};
+pub use art::SWEEP;
+pub use hud::{Hud, Transition};
 pub use setup::Setup;
 
 pub mod action {
-    pub const TOGGLE: isize = 1;
-    pub const CANCEL: isize = 2;
-    pub const COPY: isize = 3;
-    pub const PAUSE: isize = 4;
-    pub const CLIPBOARD: isize = 5;
+    pub const COPY: isize = 1;
+    pub const OLDER: isize = 2;
+    pub const NEWER: isize = 3;
+    pub const SOUND: isize = 5;
     pub const SETUP: isize = 6;
     pub const QUIT: isize = 7;
-    pub const PREVIEW: isize = 8;
-    pub const MODEL: isize = 10;
-    pub const LAST_MODEL: isize = MODEL + crate::speech::Model::ALL.len() as isize - 1;
+    pub const CLEAR: isize = 8;
     pub const MIC: isize = 21;
     pub const ACCESS: isize = 22;
     pub const KEYBOARD: isize = 23;
@@ -32,7 +27,6 @@ pub mod action {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Stage {
-    Idle,
     Starting,
     Listening,
     Processing,

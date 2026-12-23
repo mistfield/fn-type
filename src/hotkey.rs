@@ -339,9 +339,11 @@ mod tests {
 
     #[test]
     fn two_distinct_pairs_toggle_exactly_twice() {
-        let mut d = DoubleFn::default();
-        let sequence = [0, 182, 4000, 4235].map(|at| tap(&mut d, at));
-        assert_eq!(sequence, [false, true, false, true]);
+        for times in [[0, 182, 4000, 4235], [0, 125, 250, 375], [0, 80, 160, 240]] {
+            let mut d = DoubleFn::default();
+            let sequence = times.map(|at| tap(&mut d, at));
+            assert_eq!(sequence, [false, true, false, true]);
+        }
     }
 
     #[test]

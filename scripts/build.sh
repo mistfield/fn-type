@@ -4,15 +4,6 @@ set -eu
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="$PWD/target"
 mkdir -p target dist
-if ! command -v cmake >/dev/null && ! test -x target/build-tools/bin/cmake; then
-    if command -v uv >/dev/null; then
-        uv venv target/build-tools
-        uv pip install --python target/build-tools/bin/python cmake==3.31.10
-    else
-        echo 'Для сборки нужен CMake. Установите его через brew install cmake.' >&2
-        exit 1
-    fi
-fi
 scripts/models.sh
 cargo build --release --locked -j "${CARGO_BUILD_JOBS:-2}"
 work="$(mktemp -d "$PWD/target/bundle.XXXXXXXX")"
@@ -31,7 +22,7 @@ if test "$(target/release/fntype --version)" != "FnType $version"; then
 fi
 plutil -lint "$contents/Info.plist" assets/entitlements.plist
 mkdir -p "$resources/Models/gigaam-v4"
-for file in ggml-large-v3-turbo-q5_0.bin ggml-silero-v6.2.0.bin \
+for file in silero.onnx \
             gigaam-v4/frontend.onnx gigaam-v4/step.onnx gigaam-v4/decoder.onnx \
             gigaam-v4/joint.onnx gigaam-v4/pieces.txt; do
     cp -c "models/$file" "$resources/Models/$file" || cp "models/$file" "$resources/Models/$file"

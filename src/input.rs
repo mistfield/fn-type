@@ -1,5 +1,5 @@
 //! Remember where dictation started without reading the contents of the field.
-//! The default path leaves the system pasteboard completely alone.
+//! Copy first, then send a single paste command to the original target.
 use std::ptr::{self, NonNull};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -76,8 +76,7 @@ impl Target {
         Ok(Self { pid, field, window })
     }
 
-    pub fn insert(&self, text: &str, via_clipboard: bool) -> Result<()> {
-        ensure!(!text.is_empty(), "Нет текста для вставки");
+    pub fn paste(&self, change: isize) -> Result<()> {
         let current = Self::capture()?;
         ensure!(
             self.pid == current.pid
@@ -86,21 +85,14 @@ impl Target {
                 && Some(self.pid) == front_pid(),
             "Фокус изменился"
         );
-        if !via_clipboard
-            && let Some(field) = current.field
-            && set_selection(&field, text)?
-        {
-            return Ok(());
-        }
         ensure!(CGPreflightPostEventAccess(), "Отправка ввода недоступна");
         ensure!(Some(self.pid) == front_pid(), "Фокус изменился");
-        if via_clipboard {
-            copy(text)?;
-            post_keys(self.pid, 0x09, CGEventFlags::MaskCommand, &[])?;
-        } else {
-            for chunk in unicode_chunks(text) {
-                post_keys(self.pid, 0, CGEventFlags::empty(), &chunk)?;
-            }
+        ensure!(
+            NSPasteboard::generalPasteboard().changeCount() == change,
+            "Буфер изменился"
+        );
+        for event in paste_keys()? {
+            CGEvent::post_to_pid(self.pid, Some(&event));
         }
         Ok(())
     }
@@ -111,126 +103,135 @@ fn unchanged<T: PartialEq>(old: &Option<T>, new: &Option<T>) -> bool {
     old.is_none() || old == new
 }
 
-fn set_selection(field: &AXUIElement, text: &str) -> Result<bool> {
-    let key = CFString::from_str("AXSelectedText");
-    let mut writable = 0;
-    // SAFETY: the out pointer is valid. Only replace the current selection,
-    // never AXValue, which would overwrite the entire field.
-    let result = unsafe { field.is_attribute_settable(&key, NonNull::from(&mut writable)) };
-    if result != AXError::Success || writable == 0 {
-        return Ok(false);
-    }
-    let result = unsafe { field.set_attribute_value(&key, &CFString::from_str(text)) };
-    match result {
-        AXError::Success => Ok(true),
-        // A timeout may mean the editor has already accepted the change.
-        AXError::CannotComplete => bail!("Редактор не ответил"),
-        AXError::InvalidUIElement => bail!("Поле ввода закрылось"),
-        _ => Ok(false),
-    }
-}
-
-/// CGEvents can carry only a short UTF-16 payload. Never split a surrogate pair.
-fn unicode_chunks(text: &str) -> Vec<Vec<u16>> {
-    let mut chunks = Vec::new();
-    let mut chunk = Vec::with_capacity(20);
-    for ch in text.chars() {
-        if chunk.len() + ch.len_utf16() > 20 {
-            chunks.push(chunk);
-            chunk = Vec::with_capacity(20);
-        }
-        chunk.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
-    }
-    if !chunk.is_empty() {
-        chunks.push(chunk);
-    }
-    chunks
-}
-
-fn key_pair(key: u16, flags: CGEventFlags, text: &[u16]) -> Result<[CFRetained<CGEvent>; 2]> {
+fn paste_keys() -> Result<[CFRetained<CGEvent>; 2]> {
+    let key = 0x09;
     let down = CGEvent::new_keyboard_event(None, key, true).context("Ошибка ввода")?;
     let up = CGEvent::new_keyboard_event(None, key, false).context("Ошибка ввода")?;
     for event in [&down, &up] {
-        CGEvent::set_flags(Some(event), flags);
-        if !text.is_empty() {
-            // SAFETY: text remains valid for the call, length is in UTF-16 units.
-            unsafe {
-                CGEvent::keyboard_set_unicode_string(Some(event), text.len() as _, text.as_ptr())
-            };
-        }
+        CGEvent::set_flags(Some(event), CGEventFlags::MaskCommand);
     }
     Ok([down, up])
 }
 
-fn post_keys(pid: i32, key: u16, flags: CGEventFlags, text: &[u16]) -> Result<()> {
-    for event in key_pair(key, flags, text)? {
-        // Pin both events to the original process even on a last-moment app switch.
-        CGEvent::post_to_pid(pid, Some(&event));
-    }
-    Ok(())
+/// Include the separator in the same paste, so a focus change cannot
+/// deliver a separate Space keystroke to another application.
+pub fn dictation(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| format!("{text} "))
 }
 
-/// Exercise the Quartz -> AppKit conversion in a private offscreen field editor.
-/// No events are posted to the system and no user content is accessed.
+/// Exercise a private pasteboard and editor without posting physical keys.
 pub fn verify_editor(window: &objc2_app_kit::NSWindow, text: &str) -> Result<()> {
-    use objc2_app_kit::NSEvent;
     use objc2_foundation::{NSRange, ns_string};
-    // SAFETY: nil requests this window's own default field editor.
     let editor = unsafe { window.fieldEditor_forObject(true, None) }.context("No editor")?;
     editor.setEditable(true);
-    editor.setString(ns_string!("до [текст] после"));
+    editor.setString(ns_string!("до [текст]после"));
     editor.setSelectedRange(NSRange::new(3, 7));
-    for chunk in unicode_chunks(text) {
-        let [down, up] = key_pair(0, CGEventFlags::empty(), &chunk)?;
-        let event = NSEvent::eventWithCGEvent(&down).context("No AppKit keyDown")?;
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    write(&board, "previous")?;
+    let paste = |phrase: &str| -> Result<()> {
+        let Some(payload) = dictation(phrase) else {
+            return Ok(());
+        };
+        let change = write(&board, &payload)?;
+        ensure!(change == board.changeCount(), "Unexpected change");
+        let value = board
+            .stringForType(unsafe { NSPasteboardTypeString })
+            .context("Missing string")?;
+        ensure!(value.to_string() == payload, "Clipboard altered text");
+        let selection = editor.selectedRange();
+        editor.replaceCharactersInRange_withString(selection, &value);
+        editor.setSelectedRange(NSRange::new(selection.location + value.length(), 0));
+        Ok(())
+    };
+    let initial = board.changeCount();
+    for silent in ["", " ", "\n\t", "\u{a0}"] {
+        paste(silent)?;
         ensure!(
-            event.characters().context("No characters")?.to_string() == String::from_utf16(&chunk)?,
-            "Quartz altered Unicode"
+            board.changeCount() == initial
+                && editor.string().to_string() == "до [текст]после"
+                && editor.selectedRange() == NSRange::new(3, 7),
+            "Silent dictation changed clipboard, text or selection"
         );
-        editor.keyDown(&event);
-        editor.keyUp(&*NSEvent::eventWithCGEvent(&up).context("No AppKit keyUp")?);
     }
-    let expected = format!("до {text} после");
-    let result = editor.string().to_string();
+    paste(text)?;
+    let expected = format!("до {} после", text.trim());
     ensure!(
-        expected == result,
-        "Unexpected local text field value: {result:?}"
+        editor.string().to_string() == expected,
+        "Unexpected local text"
     );
     ensure!(
-        editor.selectedRange() == NSRange::new(3 + text.encode_utf16().count(), 0),
+        editor.selectedRange() == NSRange::new(4 + text.trim().encode_utf16().count(), 0),
         "Unexpected caret position"
     );
-    println!("{result}");
+    editor.setString(ns_string!(""));
+    editor.setSelectedRange(NSRange::new(0, 0));
+    for phrase in ["Первая.", "Вторая!  ", "Третья?", "Четвёртая 🌐."]
+    {
+        paste(phrase)?;
+    }
+    let joined = "Первая. Вторая! Третья? Четвёртая 🌐. ";
+    ensure!(
+        editor.string().to_string() == joined
+            && editor.selectedRange() == NSRange::new(joined.encode_utf16().count(), 0),
+        "Repeated dictation spacing failed"
+    );
+    // SAFETY: release only the private board created for this check.
+    unsafe {
+        let _: () = objc2::msg_send![&*board, releaseGlobally];
+    }
+    let [down, up] = paste_keys()?;
+    for key in [&down, &up] {
+        ensure!(
+            CGEvent::flags(Some(key)).contains(CGEventFlags::MaskCommand)
+                && CGEvent::integer_value_field(
+                    Some(key),
+                    objc2_core_graphics::CGEventField::KeyboardEventKeycode
+                ) == 9,
+            "Expected Cmd+V"
+        );
+    }
+    println!("{expected}");
     Ok(())
 }
 
-/// Used only on explicit Copy, or with the user-selected compatibility mode.
-pub fn copy(text: &str) -> Result<()> {
-    let pb = NSPasteboard::generalPasteboard();
+pub fn copy(text: &str) -> Result<isize> {
+    write(&NSPasteboard::generalPasteboard(), text)
+}
+
+fn write(pb: &NSPasteboard, text: &str) -> Result<isize> {
+    ensure!(!text.is_empty(), "Нет текста для вставки");
     pb.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
     ensure!(
         pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString }),
         "Не удалось скопировать текст"
     );
-    Ok(())
+    Ok(pb.changeCount())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_space_per_dictation_including_the_last() {
+        let parts = ["Первое.", "Второе!  ", "Третье?", " Четвёртое"];
+        assert_eq!(
+            parts.map(|text| dictation(text).unwrap()).concat(),
+            "Первое. Второе! Третье? Четвёртое "
+        );
+        assert_eq!(dictation("Hello 🌐 ").as_deref(), Some("Hello 🌐 "));
+    }
 
     #[test]
-    fn unicode_round_trip_across_chunk_boundaries() {
-        let text = "а".repeat(19) + "😀 Здравствуйте! Это тест. 🗣️";
-        let parts = unicode_chunks(&text);
-        assert!(parts.iter().all(|p| !p.is_empty() && p.len() <= 20));
-        assert_eq!(
-            parts
-                .iter()
-                .map(|p| String::from_utf16(p).unwrap())
-                .collect::<String>(),
-            text
-        );
+    fn silence_never_produces_a_paste_or_separator() {
+        for silent in ["", " ", "\r\n", "\t  ", "\u{a0}"] {
+            assert!(dictation(silent).is_none());
+        }
+        let joined: String = ["До.", "", " ", "После."]
+            .into_iter()
+            .filter_map(dictation)
+            .collect();
+        assert_eq!(joined, "До. После. ");
     }
 
     #[test]
