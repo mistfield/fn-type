@@ -52,6 +52,6 @@ FnType 0.4 processes audio in chunks without displaying drafts. Once 24 seconds 
 
 ## Benchmark archive
 
-Commit [`9888caa`](https://github.com/mistfield/fntype/tree/9888caa5e8f0331864dcd297b5775d253bc6fdf4) preserves the [benchmark script](https://github.com/mistfield/fntype/blob/9888caa5e8f0331864dcd297b5775d253bc6fdf4/scripts/bench_ru.py) and [run instructions](https://github.com/mistfield/fntype/blob/9888caa5e8f0331864dcd297b5775d253bc6fdf4/docs/recognition.md#run-the-benchmark). Use that checkout for the experiment. The Whisper result came from a separate build of FnType 0.1.1.
+Commit [`9888caa`](https://github.com/mistfield/fn-type/tree/9888caa5e8f0331864dcd297b5775d253bc6fdf4) preserves the [benchmark script](https://github.com/mistfield/fn-type/blob/9888caa5e8f0331864dcd297b5775d253bc6fdf4/scripts/bench_ru.py) and [run instructions](https://github.com/mistfield/fn-type/blob/9888caa5e8f0331864dcd297b5775d253bc6fdf4/docs/recognition.md#run-the-benchmark). Use that checkout for the experiment. The Whisper result came from a separate build of FnType 0.1.1.
 
 For a quick check of the current recognizer, follow the [local test instructions](../README.md#development). The test uses synthetic speech and requires no benchmark datasets.

@@ -1,6 +1,6 @@
 # FnType
 
-[Русский](README.ru.md) · [Install](#install) · [Dictate](#dictate) · [Settings](#settings) · [Troubleshooting](#troubleshooting) · [Update](#update)
+[Install](#install) · [Dictate](#dictate) · [Settings](#settings) · [Troubleshooting](#troubleshooting) · [Update](#update)
 
 **Press Fn twice, speak, then press Fn twice again.** FnType copies the transcript and pastes it into the original field. It recognizes English and Russian offline on your Mac.
 
@@ -13,7 +13,7 @@
 FnType builds from source. You’ll need **macOS 14 or later**, Xcode Command Line Tools, Rust 1.92 or later with `rustfmt` and Clippy. Tested on Apple silicon with macOS 27.2.
 
 ```sh
-git clone https://github.com/mistfield/fntype.git ~/Projects/fntype
+git clone https://github.com/mistfield/fn-type.git ~/Projects/fntype
 cd ~/Projects/fntype
 ./scripts/fntype setup
 ```
@@ -33,10 +33,12 @@ The tests use the macOS voices **Milena** and **Samantha**. List installed voice
 
 ## Dictate
 
-1. Click **Разрешить** (Allow) next to **Микрофон** (Microphone) and **Универсальный доступ** (Accessibility). If macOS also requests **Input Monitoring**, allow it for the global shortcut. Wait for two green checkmarks.
+FnType’s setup window is in Russian.
+
+1. Click the buttons on the right to grant **Microphone** access (first row) and **Accessibility** access (second row). If macOS also requests **Input Monitoring**, allow it for the global shortcut. Wait for two green checkmarks.
 2. Click the test field and double-tap **Fn**. Start speaking after the chime. Dim dots indicate startup. The bars respond to your voice while recording. A wave of dots indicates processing.
 3. Double-tap **Fn** again. FnType adds one trailing space, copies the finished text and sends one ⌘V to the original field if focus is unchanged. Otherwise paste manually. **Esc** cancels recording or processing.
-4. Click **Готово** and try your editor.
+4. Click the bottom-right button to close setup and try dictating in your editor.
 
 There is no duration limit or automatic stop on silence. FnType prevents idle display sleep during dictation. If the microphone disconnects, it sounds an alert and tries to copy the available text without pasting it. Explicit sleep, a session change or cancellation discards the current recording.
 
@@ -46,8 +48,8 @@ Reopen **FnType** from Spotlight or `~/Applications` for settings and history. I
 
 - The panel follows macOS appearance, even during dictation. Light mode uses **Pearl** and dark mode uses **Dusk** with a solid black background. The panel unfolds from a droplet. After processing, the dots converge and the panel folds back into a droplet. With Reduce Motion enabled, these transitions only change opacity.
 - Stopping without speech or pressing **Esc** closes the panel without a message and preserves the clipboard, selection and history. A warning icon indicates an error. Open **FnType** to see the details.
-- **Сигнал** toggles the ready chime. Interruption warnings stay enabled.
-- **Последние диктовки** keeps up to 10 results in memory. Use **‹** for older text and **›** for newer text, then **Скопировать** to copy. **Очистить**, display sleep, a session change or quitting clears the history. The clipboard keeps the last copied text.
+- **Ready chime.** Use the button just below the test field to turn the chime on or off. Interruption warnings stay enabled.
+- **History.** FnType keeps up to 10 transcripts in memory. Use **‹** for older text and **›** for newer text. The button to the right of the arrows clears the history. The button below the arrows copies the selected transcript. Display sleep, a session change or quitting also clears the history. The clipboard keeps the last copied text.
 
 GigaAM v4 recognizes speech and Silero VAD locates speech segments. Audio is processed locally in chunks. FnType does not save recordings or history to disk. Secure input and detected password fields block dictation.
 
@@ -92,7 +94,7 @@ ln -s "$HOME/Projects/fntype/scripts/fntype" ~/.local/bin/fntype
 
 </details>
 
-To uninstall, reopen FnType, click **Выйти** (Quit) and move `~/Applications/FnType.app` to the Trash. The source folder and signing identity stay on your Mac.
+To uninstall, reopen FnType, click the bottom-left button to quit and move `~/Applications/FnType.app` to the Trash. The source folder and signing identity stay on your Mac.
 
 ## Development
 

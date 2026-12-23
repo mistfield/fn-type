@@ -1,6 +1,6 @@
 # Распознавание русской речи в FnType
 
-[English](recognition.md) · [К описанию FnType](../README.ru.md) · [Архив эксперимента](#архив-эксперимента)
+[English](recognition.md) · [Обзор FnType на английском](../README.md) · [Архив эксперимента](#архив-эксперимента)
 
 [**GigaAM v4**](https://huggingface.co/ai-sage/GigaAM-v4) допустила меньше всего ошибок на 192 записях русской речи. С версии 0.4 это единственная модель распознавания в FnType.
 
@@ -52,6 +52,6 @@ FnType 0.4 обрабатывает запись по частям без пок
 
 ## Архив эксперимента
 
-В коммите [`9888caa`](https://github.com/mistfield/fntype/tree/9888caa5e8f0331864dcd297b5775d253bc6fdf4) сохранились [скрипт сравнения](https://github.com/mistfield/fntype/blob/9888caa5e8f0331864dcd297b5775d253bc6fdf4/scripts/bench_ru.py) и [инструкция по запуску](https://github.com/mistfield/fntype/blob/9888caa5e8f0331864dcd297b5775d253bc6fdf4/docs/recognition.ru.md#повторить-проверку). Для эксперимента используйте эту версию проекта. Результат Whisper получили отдельно на сборке FnType 0.1.1.
+В коммите [`9888caa`](https://github.com/mistfield/fn-type/tree/9888caa5e8f0331864dcd297b5775d253bc6fdf4) сохранились [скрипт сравнения](https://github.com/mistfield/fn-type/blob/9888caa5e8f0331864dcd297b5775d253bc6fdf4/scripts/bench_ru.py) и [инструкция по запуску](https://github.com/mistfield/fn-type/blob/9888caa5e8f0331864dcd297b5775d253bc6fdf4/docs/recognition.ru.md#повторить-проверку). Для эксперимента используйте эту версию проекта. Результат Whisper получили отдельно на сборке FnType 0.1.1.
 
-Текущую модель можно [проверить локально](../README.ru.md#разработка) на синтетической речи. Скачивать наборы записей для этого не нужно.
+Текущую модель можно [проверить локально](../README.md#development) на синтетической речи. Скачивать наборы записей для этого не нужно.
